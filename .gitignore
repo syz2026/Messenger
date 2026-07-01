@@ -1,0 +1,23 @@
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Xcode / xcodebuild derived data (bundle.sh uses .xcbuild; can be multiple GB)
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+.xcbuild/
+*.xcresult
+
+# Build artifacts
+dist/
+*.app
+
+# macOS
+.DS_Store
+
+# Model weights / downloads (never commit large binaries)
+*.safetensors
+*.gguf
+*.mlx

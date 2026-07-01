@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  App Sandbox is intentionally DISABLED. ReplyLocal requires:
+	  - Full Disk Access to read ~/Library/Messages/chat.db (TCC, user-granted)
+	  - Accessibility to insert drafts into Messages' compose field (TCC, user-granted)
+	  These are incompatible with the App Sandbox, so v1 ships as a notarized
+	  Developer ID app (see PRD DIST-1). For development we sign ad-hoc or with a
+	  local self-signed identity.
+	-->
+	<key>com.apple.security.app-sandbox</key>
+	<false/>
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<!-- Required for MLX's runtime Metal/JIT under Hardened Runtime (notarized builds). -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>
