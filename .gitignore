@@ -4,10 +4,12 @@
 Package.resolved
 
 # Xcode / xcodebuild derived data (bundle.sh uses .xcbuild; can be multiple GB)
+# ReplyLocalIOS.xcodeproj is generated from project.yml via `xcodegen generate`.
 *.xcodeproj
 *.xcworkspace
 DerivedData/
 .xcbuild/
+.xcbuild-ios/
 *.xcresult
 
 # Build artifacts

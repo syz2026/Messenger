@@ -62,11 +62,13 @@ if enableMLX {
 let package = Package(
     name: "ReplyLocal",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v14),
+        .iOS("26.0"),   // iOS app uses Apple Foundation Models (system on-device model)
     ],
     products: [
         .executable(name: "ReplyLocalApp", targets: ["ReplyLocalApp"]),
         .library(name: "ReplyLocalCore", targets: ["ReplyLocalCore"]),
+        .library(name: "ReplyLocalFM", targets: ["ReplyLocalFM"]),
     ] + extraProducts,
     dependencies: packageDependencies,
     targets: [
@@ -82,6 +84,14 @@ let package = Package(
             dependencies: appDependencies,
             path: "Sources/ReplyLocalApp",
             swiftSettings: appSwiftSettings
+        ),
+        // Apple Foundation Models generator (iOS 26 / macOS 26). Compiles to an
+        // empty module where the FoundationModels framework is unavailable
+        // (everything inside is #if canImport(FoundationModels)).
+        .target(
+            name: "ReplyLocalFM",
+            dependencies: ["ReplyLocalCore"],
+            path: "Sources/ReplyLocalFM"
         ),
         // XCTest / swift-testing are not bundled with the Command Line Tools, so the
         // test suite is a plain executable with a tiny assertion harness. Run it with:

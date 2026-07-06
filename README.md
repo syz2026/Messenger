@@ -106,21 +106,60 @@ You can verify inference headlessly with the bundled CLI:
 > generation, or the model load will thrash swap. With headroom, a draft generates
 > in a few seconds.
 
+## iOS app (ReplyLocal for iPhone)
+
+An iOS companion app lives in `ios/` and targets **iPhone 15 Pro or newer on
+iOS 26**. iOS sandboxing forbids reading `chat.db` or filling another app's
+compose field, so the flow is: **paste or share** the message in, drafts stream
+on-device, then **Copy** (paste into your Messages thread) or **Messages**
+(opens a new-message composer pre-filled via `sms:&body=`).
+
+Inference uses **Apple's Foundation Models framework**: the system on-device
+model runs in an OS-managed process, so the app downloads no weights and its
+own memory stays at UI size (tens of MB) — nothing to load, nothing to unload.
+If Apple Intelligence is off or unavailable, the app runs the demo generator
+with a banner explaining how to enable it.
+
+```bash
+# Generate the Xcode project (xcodegen reads project.yml)
+xcodegen generate
+
+# Compile-check without signing
+xcodebuild -project ReplyLocalIOS.xcodeproj -scheme ReplyLocalMobile \
+  -destination 'generic/platform=iOS' -derivedDataPath .xcbuild-ios \
+  CODE_SIGNING_ALLOWED=NO build
+
+# Deploy to your iPhone: open the project in Xcode, pick your device, Run.
+# (One-time: Xcode > Settings > Accounts > add your Apple ID; enable
+#  Developer Mode on the iPhone. A free personal team works — apps expire
+#  after 7 days and need a re-run from Xcode.)
+open ReplyLocalIOS.xcodeproj
+```
+
+The share extension (`ReplyLocalShare`) accepts shared text from any app,
+drops it in the App Group inbox, and opens ReplyLocal to draft immediately.
+
 ## Architecture
 
 ```
 Sources/
-  ReplyLocalCore/            # Pure, unit-tested logic (no MLX, no UI)
+  ReplyLocalCore/            # Pure, unit-tested logic (no MLX, no UI) — shared macOS + iOS
     Ingestion/               # ChatDBMessageStore (GRDB, read-only), AttributedBodyDecoder, ManualContext
     Generation/              # ReplyGenerator protocol, PromptBuilder, Tone/Draft types, MockReplyGenerator
     Handoff/                 # DraftHandoff protocol, RecipientGuard (FR-15)
     Models/                  # ModelTier, MemoryAdvisor, ModelStorage, HuggingFaceModelDownloader
     Permissions/             # PermissionsManager (FDA/Accessibility status, settings deep links)
-  ReplyLocalInference/       # MLXReplyGenerator (only built with REPLYLOCAL_ENABLE_MLX=1)
-  ReplyLocalApp/             # SwiftUI app: AppState + windows, menu bar, onboarding, settings, AX/clipboard inserters, hotkey
+  ReplyLocalInference/       # MLXReplyGenerator (macOS; only built with REPLYLOCAL_ENABLE_MLX=1)
+  ReplyLocalFM/              # FoundationModelReplyGenerator (Apple system model, iOS 26/macOS 26)
+  ReplyLocalApp/             # macOS SwiftUI app: AppState + windows, menu bar, onboarding, settings, AX/clipboard inserters, hotkey
+ios/
+  ReplyLocalMobile/          # iOS SwiftUI app (paste/share -> drafts -> Copy / sms: composer)
+  ReplyLocalShare/           # Share extension (App Group hand-off to the app)
+  Shared/                    # ShareInbox (App Group), compiled into both iOS targets
 Tests/ReplyLocalTests/       # Executable test runner + fixtures
-Scripts/bundle.sh            # Assemble + sign the .app
-Resources/                   # Info.plist, entitlements (App Sandbox off)
+Scripts/bundle.sh            # Assemble + sign the macOS .app
+project.yml                  # xcodegen spec for ReplyLocalIOS.xcodeproj
+Resources/                   # macOS Info.plist, entitlements (App Sandbox off)
 ```
 
 Services are protocol-driven (per PRD risk R2) so the `chat.db` reader, generator,

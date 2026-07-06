@@ -1,0 +1,57 @@
+# XcodeGen spec for the iOS app (the macOS app builds via SwiftPM + Scripts/bundle.sh).
+# Regenerate the project with:  xcodegen generate
+name: ReplyLocalIOS
+options:
+  bundleIdPrefix: com.replylocal
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+packages:
+  ReplyLocal:
+    path: .
+
+targets:
+  ReplyLocalMobile:
+    type: application
+    platform: iOS
+    sources:
+      - ios/ReplyLocalMobile
+      - ios/Shared
+    dependencies:
+      - package: ReplyLocal
+        product: ReplyLocalCore
+      - package: ReplyLocal
+        product: ReplyLocalFM
+      - target: ReplyLocalShare
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.replylocal.ios
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: ios/ReplyLocalMobile/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ios/ReplyLocalMobile/ReplyLocalMobile.entitlements
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+    scheme:
+      testTargets: []
+
+  ReplyLocalShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ios/ReplyLocalShare
+      - ios/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.replylocal.ios.share
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: ios/ReplyLocalShare/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ios/ReplyLocalShare/ReplyLocalShare.entitlements
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1

@@ -19,8 +19,10 @@ public enum Diagnostics {
     private static let writeQueue = DispatchQueue(label: "ReplyLocal.Diagnostics")
 
     public static var logURL: URL {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/ReplyLocal", isDirectory: true)
+        // ~/Library on macOS; the app sandbox's Library on iOS.
+        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library", isDirectory: true)
+        let dir = library.appendingPathComponent("Logs/ReplyLocal", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("diagnostics.log")
     }

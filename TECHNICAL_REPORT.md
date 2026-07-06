@@ -266,7 +266,41 @@ generate), also used to warm the model cache.
 
 ---
 
-## 9. Known constraints & future work
+## 9. iOS companion app (ReplyLocal for iPhone)
+
+The `ios/` directory adds an iPhone app (iOS 26, iPhone 15 Pro+) built on the
+same `ReplyLocalCore`, with the platform differences dictated by iOS sandboxing:
+
+| Capability | macOS app | iOS app |
+|---|---|---|
+| Read conversations | `chat.db` via Full Disk Access | Not possible — paste or share sheet |
+| Inference | MLX + Gemma (in‑process, tiered) | Apple Foundation Models (system model, out‑of‑process) |
+| Hand‑off | Accessibility ⌘V into Messages | Copy, or `sms:&body=` pre‑filled composer |
+| Trigger | In‑app + global hotkey | In‑app + share extension (`replylocal://` + App Group inbox) |
+
+**Memory model — the reason for Foundation Models.** The system on‑device model
+runs in an OS‑managed process: the app ships and downloads **no weights**, holds
+**no KV cache or Metal buffers**, and its process memory stays at UI size
+(~tens of MB). There is nothing to preflight, tier, or unload — the memory
+management that dominated the macOS effort (§8) is handled by the OS. When Apple
+Intelligence is unavailable (`SystemLanguageModel.default.availability`), the
+app degrades to the deterministic demo generator with an actionable banner.
+
+**Structure.** `Sources/ReplyLocalFM/FoundationModelReplyGenerator.swift`
+implements the shared `ReplyGenerator` protocol (per‑draft
+`LanguageModelSession`s, cumulative‑snapshot → token‑delta streaming,
+temperature jitter + variation hints across drafts, guardrail/context‑window
+error mapping). `ios/ReplyLocalMobile` is the SwiftUI app (`MobileAppState`
+reuses `ManualContext`, tones, modifiers, style examples);
+`ios/ReplyLocalShare` is a share extension that drops shared text into the App
+Group inbox and opens the app. `project.yml` (xcodegen) generates
+`ReplyLocalIOS.xcodeproj`; validation builds run
+`xcodebuild -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO` with
+derived data isolated in `.xcbuild-ios/`.
+
+---
+
+## 10. Known constraints & future work
 
 - **Ad‑hoc signing resets FDA on every rebuild** — adopt a stable (self‑signed or
   Developer ID) identity so the grant persists; enables notarization too.
@@ -275,5 +309,9 @@ generate), also used to warm the model cache.
 - **`balanced` (Gemma 4 E4B) is the top tier** because the MLX registry currently
   ships no larger Gemma; add higher‑quality tiers as they become available.
 - **Per‑row participant lookups** in `recentConversations` could be batched.
+- **iOS:** device deployment uses free‑team signing (7‑day expiry); replying
+  inside an existing Messages thread requires Copy + paste (platform limit — a
+  custom keyboard extension is the possible future path); share‑sheet auto‑open
+  of the host app is best‑effort by design.
 - Optional: richer style‑learning from the user's sent messages; per‑contact tone
   defaults.
