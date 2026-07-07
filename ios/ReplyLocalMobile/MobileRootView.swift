@@ -10,7 +10,8 @@ struct MobileRootView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if !state.usingRealModel { demoBanner }
+                    if state.engine == .demo { demoBanner }
+                    else if state.engine == .gemmaCompact { gemmaBanner }
                     inputCard
                     tonePicker
                     modifierRow
@@ -46,6 +47,14 @@ struct MobileRootView: View {
             (state.modelUnavailableReason ?? "Apple Intelligence unavailable.") + " Showing demo drafts.",
             icon: "wrench.and.screwdriver",
             tint: .orange
+        )
+    }
+
+    private var gemmaBanner: some View {
+        banner(
+            "Drafting with the compact on-device model (Gemma 1B). One draft at a time keeps memory low — use Regenerate for alternatives.",
+            icon: "cpu",
+            tint: .blue
         )
     }
 

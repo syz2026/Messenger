@@ -1,8 +1,10 @@
 import Foundation
 
-/// App Group hand-off between the share extension and the main app: the extension
-/// drops shared text in, the app consumes it on next foreground. Compiled into
-/// both targets (no framework needed for two functions).
+/// Opportunistic hand-off between the share extension and the main app. The
+/// PRIMARY carrier is the replylocal://draft?text= URL (entitlement-free, works
+/// on free-team signing); this inbox only bridges cross-process when an App
+/// Group happens to be provisioned, and always works same-process (test hook).
+/// Compiled into both targets (no framework needed for two functions).
 enum ShareInbox {
     static let appGroupID = "group.com.replylocal.ios"
     private static let key = "inbox.sharedText"

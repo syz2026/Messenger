@@ -2,15 +2,23 @@ import Foundation
 #if canImport(Darwin)
 import Darwin
 #endif
+#if canImport(os)
+import os
+#endif
 
 /// Best-effort physical memory readings, used for the model-load preflight guard.
 public enum SystemMemory {
     public static var physicalBytes: UInt64 { ProcessInfo.processInfo.physicalMemory }
 
-    /// Approximate reclaimable memory (free + inactive + purgeable pages) in bytes.
-    /// Used to decide whether loading a model is safe before MLX allocates it.
+    /// Approximate memory this process may still allocate before the OS kills it.
+    /// On iOS this is the *jetsam headroom* (`os_proc_available_memory`) — the
+    /// authoritative number for "can a model of size X fit?". On macOS it falls
+    /// back to reclaimable host memory (free + inactive + purgeable pages).
     public static func availableBytes() -> UInt64 {
-        #if canImport(Darwin)
+        #if os(iOS)
+        let headroom = os_proc_available_memory()
+        return headroom > 0 ? UInt64(headroom) : 0
+        #elseif canImport(Darwin)
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(
             MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)

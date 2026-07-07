@@ -10,6 +10,21 @@ options:
 packages:
   ReplyLocal:
     path: .
+  # MLX (Gemma fallback for iPhones without Apple Intelligence) is a direct
+  # project dependency — NOT part of Package.swift — so the CLT-only macOS
+  # flow (swift build / tests) stays MLX-free. Pins match the macOS build.
+  mlx-swift:
+    url: https://github.com/ml-explore/mlx-swift
+    exactVersion: 0.31.4
+  mlx-swift-lm:
+    url: https://github.com/ml-explore/mlx-swift-lm
+    exactVersion: 3.31.3
+  swift-huggingface:
+    url: https://github.com/huggingface/swift-huggingface
+    exactVersion: 0.9.0
+  swift-transformers:
+    url: https://github.com/huggingface/swift-transformers
+    exactVersion: 1.3.3
 
 targets:
   ReplyLocalMobile:
@@ -18,18 +33,34 @@ targets:
     sources:
       - ios/ReplyLocalMobile
       - ios/Shared
+      # The MLX generator compiles into the app target (it's #if canImport-gated);
+      # on macOS the same file builds via the env-gated ReplyLocalInference target.
+      - path: Sources/ReplyLocalInference/MLXReplyGenerator.swift
     dependencies:
       - package: ReplyLocal
         product: ReplyLocalCore
       - package: ReplyLocal
         product: ReplyLocalFM
+      - package: mlx-swift
+        product: MLX
+      - package: mlx-swift-lm
+        product: MLXLLM
+      - package: mlx-swift-lm
+        product: MLXLMCommon
+      - package: mlx-swift-lm
+        product: MLXHuggingFace
+      - package: swift-huggingface
+        product: HuggingFace
+      - package: swift-transformers
+        product: Tokenizers
       - target: ReplyLocalShare
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.replylocal.ios
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: ios/ReplyLocalMobile/Info.plist
-        CODE_SIGN_ENTITLEMENTS: ios/ReplyLocalMobile/ReplyLocalMobile.entitlements
+        # No entitlements: the share hand-off carries text inline in the URL, so
+        # the app signs cleanly on a FREE personal team (App Groups don't).
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1"
@@ -49,7 +80,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.replylocal.ios.share
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: ios/ReplyLocalShare/Info.plist
-        CODE_SIGN_ENTITLEMENTS: ios/ReplyLocalShare/ReplyLocalShare.entitlements
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1"

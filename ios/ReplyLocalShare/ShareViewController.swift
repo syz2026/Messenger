@@ -28,29 +28,38 @@ final class ShareViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         extractSharedText { [weak self] text in
-            DispatchQueue.main.async {
+            Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let text, !text.isEmpty {
+                    // Primary hand-off: the payload travels INSIDE the URL, so no
+                    // App Group entitlement is needed (free-team signable). The
+                    // inbox write is opportunistic (works if a group is provisioned);
+                    // the clipboard is the last-resort carrier if the app can't be
+                    // opened from the share sheet.
                     ShareInbox.write(text)
-                    let opened = self.openMainApp()
+                    UIPasteboard.general.string = text
+                    let opened = self.openMainApp(with: text)
                     self.statusLabel.text = opened
                         ? "Drafting in ReplyLocal…"
-                        : "Saved. Open ReplyLocal to draft a reply."
-                    DispatchQueue.main.asyncAfter(deadline: .now() + (opened ? 0.4 : 1.2)) {
-                        self.extensionContext?.completeRequest(returningItems: nil)
-                    }
+                        : "Copied. Open ReplyLocal and tap Paste to draft a reply."
+                    self.finish(after: opened ? 0.4 : 1.4)
                 } else {
                     self.statusLabel.text = "No text found to share."
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                        self.extensionContext?.completeRequest(returningItems: nil)
-                    }
+                    self.finish(after: 1.0)
                 }
             }
         }
     }
 
+    private func finish(after seconds: Double) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            self?.extensionContext?.completeRequest(returningItems: nil)
+        }
+    }
+
     /// First plain-text (or URL, as a fallback) attachment in the share payload.
-    private func extractSharedText(completion: @escaping (String?) -> Void) {
+    private func extractSharedText(completion: @escaping @Sendable (String?) -> Void) {
         let attachments = (extensionContext?.inputItems as? [NSExtensionItem])?
             .compactMap(\.attachments)
             .flatMap { $0 } ?? []
@@ -71,11 +80,14 @@ final class ShareViewController: UIViewController {
     }
 
     /// Extensions can't call UIApplication.shared; walk the responder chain and
-    /// invoke open(_:) selector-wise. Blocked in some contexts — the App Group
-    /// inbox hand-off works either way.
+    /// invoke open(_:) selector-wise. Blocked in some contexts — the clipboard
+    /// (and, when provisioned, the App Group inbox) carries the payload then.
+    /// The text rides inline in the URL so the hand-off needs no entitlements.
     @discardableResult
-    private func openMainApp() -> Bool {
-        guard let url = URL(string: "replylocal://draft") else { return false }
+    private func openMainApp(with text: String) -> Bool {
+        let capped = String(text.prefix(2000))   // keep the URL a sane size
+        let encoded = capped.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        guard let url = URL(string: "replylocal://draft?text=\(encoded)") else { return false }
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {

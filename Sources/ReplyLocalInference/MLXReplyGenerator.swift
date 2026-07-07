@@ -53,9 +53,16 @@ public actor MLXReplyGenerator: ReplyGenerator {
         let tier = self.tier
         let startGeneration = loadGeneration
         let task = Task { () throws -> ModelContainer in
-            // Cap MLX memory to reduce the chance of an OOM/jetsam kill on small Macs.
+            // Cap MLX memory to reduce the chance of an OOM/jetsam kill.
+            #if os(iOS)
+            // Phones: keep the reusable buffer cache tiny and cap allocations well
+            // below the jetsam limit (weights ~0.75 GB + activations for compact).
+            MLX.Memory.cacheLimit = 16 * 1024 * 1024
+            MLX.Memory.memoryLimit = Int(min(Double(SystemMemory.physicalBytes) * 0.45, 1_600_000_000))
+            #else
             MLX.Memory.cacheLimit = 64 * 1024 * 1024
             MLX.Memory.memoryLimit = Int(Double(SystemMemory.physicalBytes) * 0.7)
+            #endif
             try Task.checkCancellation()
 
             // Preflight: don't attempt a load that won't fit (which would OOM-kill).

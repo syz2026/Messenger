@@ -1,0 +1,15 @@
+{"data":{"engine":"appleIntelligence","fmReason":"-","availMB":"0","forced":"-"},"timestamp":1783353432860,"sessionId":"19791a","location":"MobileAppState.init","hypothesisId":"H-F","message":"engine selected"}
+{"hypothesisId":"H-A","sessionId":"19791a","data":{"roundtrip":"ok","suiteNil":"false","chars":"19"},"location":"ShareInbox.write","message":"wrote to app group inbox","timestamp":1783353433562}
+{"hypothesisId":"H-A","sessionId":"19791a","data":{"suiteNil":"false","found":"chars=19"},"location":"ShareInbox.consume","message":"inbox checked","timestamp":1783353433562}
+{"hypothesisId":"H-A","location":"MobileAppState.receive","timestamp":1783353433564,"data":{"chars":"19"},"message":"intake -> generate","sessionId":"19791a"}
+{"hypothesisId":"H-E","sessionId":"19791a","data":{"url":"sms:&body=Hey%21%20%F0%9F%98%8A%0AA%26B%20%2B%20C%3F%20100%25","handleParse":"Dinner at 7? 😊"},"location":"selftest.messagesURL","message":"sms URL construction probe","timestamp":1783353433562}
+{"sessionId":"19791a","location":"ShareInbox.consume","data":{"found":"nil","suiteNil":"false"},"hypothesisId":"H-A","timestamp":1783353433879,"message":"inbox checked"}
+{"sessionId":"19791a","data":{"index":"0","temp":"0.9","variantHint":"no","nonce":"0"},"location":"FMGenerator.draft","hypothesisId":"H-C","message":"draft session start","timestamp":1783353433891}
+{"timestamp":1783353446608,"hypothesisId":"H-C","location":"FMGenerator.draft","message":"draft session start","sessionId":"19791a","data":{"index":"1","nonce":"0","temp":"1.15","variantHint":"yes"}}
+{"sessionId":"19791a","message":"draft session start","hypothesisId":"H-C","data":{"nonce":"0","temp":"0.7","index":"2","variantHint":"yes"},"location":"FMGenerator.draft","timestamp":1783353448737}
+{"hypothesisId":"H-C","sessionId":"19791a","data":{"nonce":"0","count":"3"},"timestamp":1783353450110,"location":"FMGenerator.generate","message":"allFinished"}
+{"location":"FMGenerator.draft","timestamp":1783353503659,"sessionId":"19791a","hypothesisId":"H-C","data":{"index":"0","nonce":"1","temp":"1.15","variantHint":"yes"},"message":"draft session start"}
+{"location":"FMGenerator.draft","message":"draft session start","timestamp":1783353505160,"sessionId":"19791a","data":{"index":"1","nonce":"1","temp":"0.7","variantHint":"yes"},"hypothesisId":"H-C"}
+{"location":"FMGenerator.generate","message":"allFinished","timestamp":1783353505920,"sessionId":"19791a","data":{"nonce":"1","count":"2"},"hypothesisId":"H-C"}
+{"location":"FMGenerator.draft","message":"draft session start","timestamp":1783353505921,"sessionId":"19791a","data":{"index":"0","nonce":"0","temp":"0.9","variantHint":"no"},"hypothesisId":"H-C"}
+{"location":"FMGenerator.generate","message":"allFinished","timestamp":1783353506383,"sessionId":"19791a","data":{"nonce":"0","count":"1"},"hypothesisId":"H-C"}

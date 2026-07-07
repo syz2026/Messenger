@@ -108,17 +108,28 @@ You can verify inference headlessly with the bundled CLI:
 
 ## iOS app (ReplyLocal for iPhone)
 
-An iOS companion app lives in `ios/` and targets **iPhone 15 Pro or newer on
-iOS 26**. iOS sandboxing forbids reading `chat.db` or filling another app's
-compose field, so the flow is: **paste or share** the message in, drafts stream
-on-device, then **Copy** (paste into your Messages thread) or **Messages**
-(opens a new-message composer pre-filled via `sms:&body=`).
+An iOS companion app lives in `ios/` and targets **iOS 26**. iOS sandboxing
+forbids reading `chat.db` or filling another app's compose field, so the flow
+is: **paste or share** the message in, drafts stream on-device, then **Copy**
+(paste into your Messages thread) or **Messages** (opens a new-message composer
+pre-filled via `sms:&body=`).
 
-Inference uses **Apple's Foundation Models framework**: the system on-device
-model runs in an OS-managed process, so the app downloads no weights and its
-own memory stays at UI size (tens of MB) — nothing to load, nothing to unload.
-If Apple Intelligence is off or unavailable, the app runs the demo generator
-with a banner explaining how to enable it.
+Inference picks the best engine for the device (memory-first ladder):
+
+1. **Apple Foundation Models** (iPhone 15 Pro+ with Apple Intelligence): the
+   system model runs in an OS-managed process — no weights to download, app
+   memory stays at UI size (tens of MB), 3 drafts per generate.
+2. **MLX Gemma 3 1B compact** (older iPhones with an A14+/Metal-3 GPU): runs
+   in-process (~1 GB while active; one-time download) with a jetsam-aware
+   memory preflight, 1 draft x 120 tokens per generate (Regenerate for
+   alternatives), and the model is freed on backgrounding / after 2 min idle.
+3. **Demo generator** on hardware that can run neither (and in the Simulator
+   without host Apple Intelligence).
+
+The share extension passes the selected text **inline in the URL**
+(`replylocal://draft?text=…`), so the app needs **no entitlements** — automatic
+signing works on a **free personal team** (App Groups, which free teams cannot
+provision, are used only opportunistically).
 
 ```bash
 # Generate the Xcode project (xcodegen reads project.yml)

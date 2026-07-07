@@ -65,11 +65,8 @@ public struct FoundationModelReplyGenerator: ReplyGenerator {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    guard case .available = Self.availability() else {
-                        if case .unavailable(let reason) = Self.availability() {
-                            throw GeneratorError.unavailable(reason)
-                        }
-                        return
+                    if case .unavailable(let reason) = Self.availability() {
+                        throw GeneratorError.unavailable(reason)
                     }
                     let system = promptBuilder.systemPrompt(for: request)
                     let user = promptBuilder.userPrompt(for: request)
@@ -83,8 +80,9 @@ public struct FoundationModelReplyGenerator: ReplyGenerator {
                         // variant gets its own sampling temperature + variation hint
                         // so regenerate / multiple drafts differ (FR-8, FR-11).
                         let session = LanguageModelSession(instructions: system)
+                        let temp = Self.temperature(variant: index, nonce: request.regenerationNonce)
                         let options = GenerationOptions(
-                            temperature: Self.temperature(variant: index, nonce: request.regenerationNonce),
+                            temperature: temp,
                             maximumResponseTokens: request.sampling.maxTokens
                         )
                         let prompt = Self.variantPrompt(user, variant: index, nonce: request.regenerationNonce)
@@ -100,9 +98,11 @@ public struct FoundationModelReplyGenerator: ReplyGenerator {
                                     if !delta.isEmpty {
                                         continuation.yield(.token(index: index, text: delta))
                                     }
-                                } else {
-                                    continuation.yield(.token(index: index, text: full))
                                 }
+                                // Non-prefix rewrites (rare) yield nothing mid-stream:
+                                // consumers append deltas, so re-sending the full text
+                                // would duplicate it. draftFinished carries the final
+                                // authoritative text either way.
                                 previous = full
                             }
                         } catch let error as LanguageModelSession.GenerationError {
@@ -128,23 +128,30 @@ public struct FoundationModelReplyGenerator: ReplyGenerator {
     // MARK: - Helpers
 
     /// Vary sampling across variants/regenerations so drafts differ.
-    static func temperature(variant: Int, nonce: Int) -> Double {
+    package static func temperature(variant: Int, nonce: Int) -> Double {
         let offsets: [Double] = [0.0, 0.25, -0.2, 0.4]
-        let base = 0.9 + offsets[abs(variant &+ nonce) % offsets.count]
+        let index = abs((variant &+ nonce) % offsets.count)   // abs of the modulo: safe for Int.min inputs
+        let base = 0.9 + offsets[index]
         return min(max(base, 0.1), 1.3)
     }
 
     /// Nudge each variant toward a different angle without changing the task.
-    static func variantPrompt(_ user: String, variant: Int, nonce: Int) -> String {
+    package static func variantPrompt(_ user: String, variant: Int, nonce: Int) -> String {
         guard variant > 0 || nonce > 0 else { return user }
         return user + "\n\nOffer a noticeably different phrasing or angle than an earlier suggestion (variation \(variant + 1))."
     }
 
-    /// The model occasionally wraps the reply in quotes despite instructions.
-    static func cleaned(_ text: String) -> String {
+    /// The model occasionally wraps the reply in quotes or mimics the
+    /// transcript's attribution format ("Me: ...") despite instructions.
+    package static func cleaned(_ text: String) -> String {
         var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if result.hasPrefix("\""), result.hasSuffix("\""), result.count >= 2 {
             result = String(result.dropFirst().dropLast())
+            result = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for prefix in ["Me:", "You:", "Reply:"] where result.lowercased().hasPrefix(prefix.lowercased()) {
+            result = String(result.dropFirst(prefix.count))
+            break
         }
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }

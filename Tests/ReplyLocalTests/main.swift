@@ -9,6 +9,7 @@ runIngestionTests()
 runPermissionsTests()
 runModelTests()
 runGenerationTests()
+runFMTests()
 runHandoffTests()
 runNetworkPrivacyTests()
 

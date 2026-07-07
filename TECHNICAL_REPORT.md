@@ -274,9 +274,20 @@ same `ReplyLocalCore`, with the platform differences dictated by iOS sandboxing:
 | Capability | macOS app | iOS app |
 |---|---|---|
 | Read conversations | `chat.db` via Full Disk Access | Not possible — paste or share sheet |
-| Inference | MLX + Gemma (in‑process, tiered) | Apple Foundation Models (system model, out‑of‑process) |
+| Inference | MLX + Gemma (in‑process, tiered) | Engine ladder: Apple Foundation Models → MLX Gemma 1B compact (older phones) → demo |
 | Hand‑off | Accessibility ⌘V into Messages | Copy, or `sms:&body=` pre‑filled composer |
-| Trigger | In‑app + global hotkey | In‑app + share extension (`replylocal://` + App Group inbox) |
+| Trigger | In‑app + global hotkey | In‑app + share extension (text inline in `replylocal://draft?text=`; no entitlements needed) |
+
+**Older iPhones (no Apple Intelligence).** The app falls back to the compact
+Gemma 3 1B (QAT 4‑bit) via MLX, compiled into the iOS app target with MLX
+pinned as a direct project dependency (so `Package.swift` and the CLT/mac test
+flow stay MLX‑free). Memory/performance guardrails: an up‑front **Metal‑3 GPU
+gate** (MLX aborts uncatchably from C++ on unsupported GPUs — found by a forced
+engine test in the Simulator, which crashed pre‑fix and degrades gracefully
+post‑fix), a **jetsam‑aware preflight** (`os_proc_available_memory`), MLX cache
+capped at 16 MB and allocations at min(45% of RAM, 1.6 GB), **1 draft × 120
+tokens** per generate, and the model is **unloaded on backgrounding and after
+2 minutes idle**.
 
 **Memory model — the reason for Foundation Models.** The system on‑device model
 runs in an OS‑managed process: the app ships and downloads **no weights**, holds

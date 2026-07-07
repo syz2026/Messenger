@@ -100,6 +100,7 @@ let package = Package(
             name: "ReplyLocalTests",
             dependencies: [
                 "ReplyLocalCore",
+                "ReplyLocalFM",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Tests/ReplyLocalTests",
