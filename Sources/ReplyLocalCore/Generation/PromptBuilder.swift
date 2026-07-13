@@ -4,6 +4,10 @@ import Foundation
 /// selected tone/modifiers (FR-9). Kept pure and testable; the generator just
 /// feeds these strings to the model.
 public struct PromptBuilder: Sendable {
+    /// A line containing only this marks the boundary between drafts when several
+    /// are requested in a single generation pass (see `DraftParser`).
+    public static let draftSentinel = "###"
+
     public var maxTurns: Int
 
     public init(maxTurns: Int = 20) {
@@ -44,6 +48,66 @@ public struct PromptBuilder: Sendable {
             prompt += "Write an appropriate next message."
         }
         return prompt
+    }
+
+    // MARK: - Single-pass multi-draft prompts
+    //
+    // The iOS MVP proved that asking for all drafts in ONE pass, separated by a
+    // sentinel line, is much faster than one generation per draft. `DraftParser`
+    // splits the streamed output back into individual drafts.
+
+    public func multiDraftSystemPrompt(for request: DraftRequest) -> String {
+        var lines: [String] = [
+            "You are helping the user reply to a personal or work text message.",
+            "Write each reply in the first person, as a message the user would send to the other person.",
+            "Produce exactly \(request.count) distinct reply options that differ in wording and approach.",
+            "Separate the options with a line containing only \(Self.draftSentinel).",
+            "Output ONLY the reply text — no numbering, labels, quotation marks, explanations, or preamble.",
+            "Tone: be \(request.tone.instruction).",
+        ]
+        for modifier in request.modifiers {
+            lines.append(modifier.instruction)
+        }
+        if let language = request.targetLanguage {
+            lines.append("Write every reply in \(language).")
+        } else {
+            lines.append("Reply in the same language as the most recent incoming message.")
+        }
+        if !request.styleExamples.isEmpty {
+            lines.append("Match the user's personal writing style. Examples of how the user writes:")
+            for example in request.styleExamples.prefix(3) {
+                lines.append("- \(example)")
+            }
+        }
+        lines.append("Keep each reply natural, ready to send, and appropriately brief for a text message.")
+        lines.append("Only use information present in the conversation; never invent specifics.")
+        let exampleOptions = [
+            "Yes, that works for me!",
+            "Sounds great, see you then.",
+            "Let me check and get back to you tonight.",
+            "Happy to — what time works best?",
+        ]
+        let exampleBlock = exampleOptions
+            .prefix(request.count)
+            .joined(separator: "\n\(Self.draftSentinel)\n")
+        lines.append("Format your answer exactly like this example (here for \(request.count) options):")
+        lines.append(exampleBlock)
+        lines.append("Do not write an introduction line. Do not number or label the options.")
+        return lines.joined(separator: "\n")
+    }
+
+    public func multiDraftUserPrompt(for request: DraftRequest) -> String {
+        let body = transcript(for: request.context)
+        var lines = [
+            "Conversation so far:",
+            body.isEmpty ? "Them: (no text detected)" : body,
+            "",
+            "Write \(request.count) reply options I could send next.",
+        ]
+        if request.regenerationNonce > 0 {
+            lines.append("Offer noticeably different phrasings than an earlier suggestion (variation \(request.regenerationNonce + 1)).")
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Recent turns with sender attribution (FR-6), oldest first.

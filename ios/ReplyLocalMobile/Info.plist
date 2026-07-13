@@ -35,6 +35,8 @@
     <array>
         <string>sms</string>
     </array>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>ReplyLocal reads the screenshot you pick to find the conversation text. The image is processed on-device and never leaves your iPhone.</string>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

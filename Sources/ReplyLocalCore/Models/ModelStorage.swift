@@ -34,8 +34,14 @@ public struct ModelStorage: Sendable {
         return dir
     }
 
+    /// True only when the completion marker exists AND the snapshot has every
+    /// essential file. A marker alone is not sufficient (defect A): a stale
+    /// `.complete` marker with missing essentials must not report installed,
+    /// or AppState/UI would show the tier as ready while MLX silently falls
+    /// back to the HF registry/network to find a loadable snapshot.
     public func isInstalled(_ tier: ModelTier) -> Bool {
-        FileManager.default.fileExists(atPath: markerURL(for: tier).path)
+        guard FileManager.default.fileExists(atPath: markerURL(for: tier).path) else { return false }
+        return verifyEssentialFiles(for: tier)
     }
 
     public func markInstalled(_ tier: ModelTier) throws {
@@ -63,6 +69,33 @@ public struct ModelStorage: Sendable {
             }
         }
         return total
+    }
+
+    /// Integrity check beyond per-file checksums (ported from the iOS MVP's
+    /// FR-2 verification): a usable snapshot needs a config, weights, a
+    /// tokenizer, and a chat template. Gemma 4 ships its template only in
+    /// chat_template.jinja — without one, every generation throws
+    /// `missingChatTemplate`; Gemma 3 QAT embeds it in tokenizer_config.json.
+    public func verifyEssentialFiles(for tier: ModelTier) -> Bool {
+        let dir = directory(for: tier)
+        guard let contents = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil) else { return false }
+        let names = contents.map { $0.lastPathComponent.lowercased() }
+        let hasConfig = names.contains("config.json")
+        let hasWeights = names.contains { $0.hasSuffix(".safetensors") }
+        let hasTokenizer = names.contains { $0.hasPrefix("tokenizer") }
+        let hasChatTemplate = names.contains("chat_template.jinja")
+            || names.contains("chat_template.json")
+            || names.contains("tokenizer_config.json")
+        return hasConfig && hasWeights && hasTokenizer && hasChatTemplate
+    }
+
+    /// The tier's snapshot directory iff it is installed — `isInstalled` already
+    /// requires the essential-file check, so this is the directory MLX can load
+    /// from directly.
+    public func usableSnapshotDirectory(for tier: ModelTier) -> URL? {
+        guard isInstalled(tier) else { return nil }
+        return directory(for: tier)
     }
 
     /// Deletes a tier's weights, freeing the reported storage (FR-3).

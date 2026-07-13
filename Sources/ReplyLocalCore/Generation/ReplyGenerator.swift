@@ -10,10 +10,16 @@ public protocol ReplyGenerator: Sendable {
 
     /// Frees any loaded model resources (NFR-10). Default: no-op.
     func unload() async
+
+    /// Loads — downloading first if needed — whatever the generator requires so
+    /// the first generation doesn't stall (drives the explicit "prepare model"
+    /// onboarding step). Default: no-op (Foundation Models / mock need nothing).
+    func prepare() async throws
 }
 
 public extension ReplyGenerator {
     func unload() async {}
+    func prepare() async throws {}
 }
 
 public extension ReplyGenerator {

@@ -42,6 +42,16 @@ public enum Tone: String, CaseIterable, Sendable, Identifiable, Codable {
         case .firm: return "firm, clear, and assertive while remaining polite"
         }
     }
+
+    /// Some tones read better with a lower sampling temperature than the
+    /// Gemma default of 1.0 (more literal / conservative).
+    public var temperatureOverride: Float? {
+        switch self {
+        case .professional, .concise: return 0.7
+        case .firm: return 0.85
+        default: return nil
+        }
+    }
 }
 
 /// One-tap adjustments (PRD §7.5).
@@ -61,6 +71,30 @@ public enum DraftModifier: Sendable, Equatable, Hashable {
         case .translate(let language): return "Write the reply in \(language)."
         }
     }
+
+    /// The four one-tap chips shown in both apps' drafting UIs.
+    public static let quickModifiers: [DraftModifier] = [.shorter, .longer, .moreFormal, .addEmoji]
+
+    public var displayName: String {
+        switch self {
+        case .shorter: return "Shorter"
+        case .longer: return "Longer"
+        case .moreFormal: return "More formal"
+        case .addEmoji: return "Add emoji"
+        case .translate(let language): return "Translate: \(language)"
+        }
+    }
+
+    /// SF Symbol used for the modifier chip in the UI.
+    public var systemImage: String {
+        switch self {
+        case .shorter: return "arrow.down.right.and.arrow.up.left"
+        case .longer: return "arrow.up.left.and.arrow.down.right"
+        case .moreFormal: return "textformat.size"
+        case .addEmoji: return "face.smiling.inverse"
+        case .translate: return "globe"
+        }
+    }
 }
 
 /// Sampling defaults from the Gemma 4 model card (PRD Appendix B).
@@ -69,15 +103,35 @@ public struct SamplingParameters: Sendable, Equatable {
     public var topP: Float
     public var topK: Int
     public var maxTokens: Int
+    /// Optional repetition penalty (the iOS MVP shipped 1.05 for multi-draft passes).
+    public var repetitionPenalty: Float?
 
-    public init(temperature: Float = 1.0, topP: Float = 0.95, topK: Int = 64, maxTokens: Int = 200) {
+    public init(temperature: Float = 1.0,
+                topP: Float = 0.95,
+                topK: Int = 64,
+                maxTokens: Int = 200,
+                repetitionPenalty: Float? = nil) {
         self.temperature = temperature
         self.topP = topP
         self.topK = topK
         self.maxTokens = maxTokens
+        self.repetitionPenalty = repetitionPenalty
     }
 
     public static let gemmaDefault = SamplingParameters()
+
+    /// Budget for emitting several sentinel-separated drafts in ONE generation
+    /// pass (a typical reply is ≤ ~120 tokens; extra room covers 2-4 of them).
+    public static let gemmaMultiDraft = SamplingParameters(maxTokens: 320, repetitionPenalty: 1.05)
+
+    /// Apply a tone's optional temperature override (e.g. more literal for
+    /// "Professional"/"Concise").
+    public func adjusted(for tone: Tone) -> SamplingParameters {
+        guard let override = tone.temperatureOverride else { return self }
+        var copy = self
+        copy.temperature = override
+        return copy
+    }
 }
 
 /// A request to draft replies for a conversation.
@@ -117,11 +171,15 @@ public struct Draft: Identifiable, Sendable, Equatable {
     public let id: UUID
     public var text: String
     public let tone: Tone
+    /// True once the user has edited the text inline (FR-10) — streamed updates
+    /// must not overwrite a user's edit.
+    public var isEdited: Bool
 
-    public init(id: UUID = UUID(), text: String, tone: Tone) {
+    public init(id: UUID = UUID(), text: String, tone: Tone, isEdited: Bool = false) {
         self.id = id
         self.text = text
         self.tone = tone
+        self.isEdited = isEdited
     }
 }
 

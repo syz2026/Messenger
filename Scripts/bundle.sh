@@ -23,6 +23,7 @@ CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"   # "-" == ad-hoc
 if [[ "${REPLYLOCAL_ENABLE_MLX:-0}" == "1" ]]; then
   # MLX requires Metal shader compilation, which only xcodebuild performs (it
   # produces mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib).
+  SMOKE_EXECUTABLE="MLXSmoke"
   XCCONFIG="Release"; [[ "${CONFIG}" == "debug" ]] && XCCONFIG="Debug"
   export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
   echo "==> Building (${XCCONFIG}) via xcodebuild [MLX]"
@@ -30,6 +31,9 @@ if [[ "${REPLYLOCAL_ENABLE_MLX:-0}" == "1" ]]; then
   # machines (e.g. "-jobs 2 SWIFT_OPTIMIZATION_LEVEL=-Onone SWIFT_COMPILATION_MODE=incremental"),
   # which avoids OOM/jetsam kills during the -O whole-module Swift compile.
   xcodebuild -scheme "${EXECUTABLE}" -destination 'platform=macOS' \
+    -derivedDataPath "${ROOT}/.xcbuild" -configuration "${XCCONFIG}" \
+    -skipMacroValidation ${XCB_SETTINGS:-} CODE_SIGNING_ALLOWED=NO build
+  xcodebuild -scheme "${SMOKE_EXECUTABLE}" -destination 'platform=macOS' \
     -derivedDataPath "${ROOT}/.xcbuild" -configuration "${XCCONFIG}" \
     -skipMacroValidation ${XCB_SETTINGS:-} CODE_SIGNING_ALLOWED=NO build
   BUILD_DIR="${ROOT}/.xcbuild/Build/Products/${XCCONFIG}"

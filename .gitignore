@@ -24,3 +24,6 @@ dist/
 *.gguf
 *.mlx
 .cursor/
+
+# SDD scratch (progress ledger, task briefs, review packages)
+.superpowers/

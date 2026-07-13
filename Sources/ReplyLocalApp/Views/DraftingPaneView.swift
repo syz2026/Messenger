@@ -14,6 +14,7 @@ struct DraftingPaneView: View {
                 TonePickerView(state: state)
                 actionRow
                 if !state.usingRealModel { demoNote }
+                if let hint = state.missingModelHint { banner(hint, icon: "arrow.down.circle.fill", tint: .blue) }
                 if let error = state.generationError { banner(error, icon: "exclamationmark.triangle.fill", tint: .orange) }
                 draftsSection
                 if let status = state.statusMessage { banner(status, icon: "info.circle.fill", tint: .blue) }
@@ -65,7 +66,7 @@ struct DraftingPaneView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut("g", modifiers: .command)
-            .disabled(state.isGenerating)
+            .disabled(state.isGenerating || state.isGenerateBlockedByMissingModel)
 
             if !state.drafts.isEmpty || state.isGenerating {
                 Button {
@@ -74,7 +75,7 @@ struct DraftingPaneView: View {
                     Label("Regenerate", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(state.isGenerating)
+                .disabled(state.isGenerating || state.isGenerateBlockedByMissingModel)
             }
 
             if state.isGenerating {

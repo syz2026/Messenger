@@ -5,13 +5,6 @@ import ReplyLocalCore
 struct TonePickerView: View {
     @ObservedObject var state: AppState
 
-    private let modifierOptions: [(DraftModifier, String, String)] = [
-        (.shorter, "Shorter", "arrow.down.right.and.arrow.up.left"),
-        (.longer, "Longer", "arrow.up.left.and.arrow.down.right"),
-        (.moreFormal, "More formal", "text.badge.checkmark"),
-        (.addEmoji, "Add emoji", "face.smiling"),
-    ]
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Tone")
@@ -32,11 +25,11 @@ struct TonePickerView: View {
                 .foregroundStyle(.secondary)
                 .padding(.top, 4)
             FlowLayout(spacing: 6) {
-                ForEach(modifierOptions, id: \.1) { option in
-                    Chip(title: option.1,
-                         systemImage: option.2,
-                         isOn: state.activeModifiers.contains(option.0)) {
-                        state.toggle(option.0)
+                ForEach(DraftModifier.quickModifiers, id: \.self) { modifier in
+                    Chip(title: modifier.displayName,
+                         systemImage: modifier.systemImage,
+                         isOn: state.activeModifiers.contains(modifier)) {
+                        state.toggle(modifier)
                     }
                 }
                 HStack(spacing: 4) {

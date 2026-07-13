@@ -8,7 +8,7 @@ struct SettingsView: View {
         TabView {
             GeneralSettings(state: state)
                 .tabItem { Label("General", systemImage: "gearshape") }
-            ModelDownloadView(manager: state.modelManager)
+            ModelDownloadView(manager: state.modelManager, onRemove: state.removeModel)
                 .tabItem { Label("Model", systemImage: "cpu") }
             PermissionsView()
                 .tabItem { Label("Permissions", systemImage: "lock.shield") }
@@ -30,6 +30,9 @@ private struct GeneralSettings: View {
 
             Stepper(value: $state.contextDepth, in: 4...50, step: 2) {
                 Text("Conversation context: \(state.contextDepth) turns")
+            }
+            Stepper(value: $state.draftCount, in: 2...4) {
+                LabeledContent("Drafts per request", value: "\(state.draftCount)")
             }
             Text("How many recent messages to feed the model. Fewer is more private; more can improve relevance.")
                 .font(.caption)
@@ -75,8 +78,10 @@ private struct PrivacySettings: View {
                 Button(role: .destructive) {
                     confirmDelete = true
                 } label: {
-                    Label("Delete all local data", systemImage: "trash")
+                    Label(state.isDeletingLocalData ? "Deleting local data…" : "Delete all local data",
+                          systemImage: "trash")
                 }
+                .disabled(state.isDeletingLocalData)
                 .confirmationDialog("Delete all local ReplyLocal data?",
                                     isPresented: $confirmDelete, titleVisibility: .visible) {
                     Button("Delete everything", role: .destructive) { state.deleteAllLocalData() }

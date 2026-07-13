@@ -1,42 +1,63 @@
-# ReplyLocal for Mac (MVP v0.1)
+# ReplyLocal
 
-Private, on-device AI reply drafting integrated with the macOS **Messages** app.
-ReplyLocal reads your conversations from the local Messages database, drafts
-2-4 contextual replies **entirely on your Mac**, and inserts the chosen draft into
-the Messages compose field for you to review and send. No message content ever
-leaves the device.
+Private, on-device AI reply drafting for **macOS Messages** and **iPhone**.
+ReplyLocal turns an incoming message into 2-4 tone-controllable reply drafts,
+generated **entirely on your device** — no accounts, no telemetry, no cloud
+inference, and no auto-send path anywhere in the binaries.
 
-This repository implements the MVP (v0.1) vertical slice from
-[`PRD_OnDevice_AI_Text_Reply_macOS.md`](PRD_OnDevice_AI_Text_Reply_macOS.md):
-read `chat.db` -> draft on-device with Gemma 4 -> insert into Messages, with
-manual and global-hotkey triggers.
+One repository, one shared core, two apps:
 
-## Status & important build note
+- **macOS app** — reads your conversations from the local Messages database
+  (read-only), drafts replies with a memory-tiered Gemma model via Apple's MLX,
+  and inserts the chosen draft into the Messages compose field for you to review
+  and send. Manual, in-app, and global-hotkey (⌘⇧R) triggers.
+- **iOS app** — iOS sandboxing forbids reading `chat.db`, so input arrives by
+  **paste/typing**, the **share sheet**, or a **conversation screenshot** (read
+  on-device with Apple Vision OCR, then confirmed/edited by you). Drafts stream
+  in with tone presets and quick modifiers; hand-off is Copy or a pre-filled
+  `sms:` composer.
 
-- The app is **fully buildable and runnable today with the Swift Command Line Tools** (no full Xcode required).
-- **Real Gemma inference (MLX) requires full Xcode.** MLX compiles Metal kernels at
-  build time, and the Metal toolchain ships only with Xcode (not the Command Line
-  Tools). So by default the app uses a deterministic, on-device **sample generator**
-  (`MockReplyGenerator`) that exercises the entire pipeline (streaming, tones,
-  regenerate, insert). Flip on real on-device Gemma with one flag once Xcode is
-  installed - see [Real on-device inference](#real-on-device-inference-mlx).
-- Target platform: **macOS 26 (Tahoe), Apple Silicon**. On Tahoe, message text lives
-  in `message.attributedBody` (a legacy typedstream blob), which ReplyLocal decodes.
+> This repo previously lived as two projects (`OnDevice_AI_Text_Reply_macOS` and
+> a standalone `OnDevice_AI_Text_Reply_iOS`). They are now merged: one shared
+> `ReplyLocalCore`, one iOS app combining the best of both (screenshot OCR +
+> review UI + multi-draft tone UX from the standalone app; the engine ladder and
+> share extension from the companion). The standalone repo's history is preserved
+> in this repository's merge history. Product specs:
+> [`PRD_OnDevice_AI_Text_Reply_macOS.md`](PRD_OnDevice_AI_Text_Reply_macOS.md) and
+> [`PRD_OnDevice_AI_Text_Reply_iOS.md`](PRD_OnDevice_AI_Text_Reply_iOS.md).
+
+## Inference engines
+
+| Platform | Engine | Model | Notes |
+|---|---|---|---|
+| macOS | MLX (opt-in build) | Gemma, memory-tiered | `compact` Gemma 3 1B QAT 4-bit (~1 GB, default on 8 GB Macs) · `efficient` Gemma 4 E2B 4-bit (~3.6 GB, 12 GB+) · `balanced` Gemma 4 E4B 4-bit (~6.9 GB, 16 GB+). `MemoryAdvisor` picks the largest tier that fits. |
+| macOS / iOS | Apple Foundation Models | system on-device model | Where Apple Intelligence is available: no weights to download, app memory stays UI-sized. |
+| iOS (no Apple Intelligence) | MLX in-process | Gemma 3 1B QAT 4-bit | Jetsam-aware preflight, Metal-3 GPU gate, freed on backgrounding/idle. All requested drafts are generated in **one sentinel-separated pass** (fast). |
+| anywhere without a model | Demo generator | deterministic mock | Exercises the full pipeline (streaming, tones, regenerate) with zero downloads; also the CLT-only macOS default. |
+
+Multi-draft generation uses a single pass with `###` sentinels between options
+(`PromptBuilder.multiDraft*` + `DraftParser`) on MLX — roughly N× faster than one
+generation per draft. Foundation Models keeps per-draft passes with temperature
+jitter and variation hints.
 
 ## Requirements
 
-- Apple Silicon Mac, macOS 14+ (developed/validated on macOS 26.2).
-- Swift 6 toolchain (Command Line Tools are enough for the default build).
-- For real Gemma inference and notarized distribution: full **Xcode** + an Apple
-  Developer ID.
+- **macOS app:** Apple Silicon Mac, macOS 14+ (validated on macOS 26). The
+  default (mock-generator) build and the test suite need only the **Swift
+  Command Line Tools**. Real MLX inference needs full **Xcode** + the Metal
+  toolchain.
+- **iOS app:** Xcode + [XcodeGen](https://github.com/yonas/XcodeGen)
+  (`brew install xcodegen`), iOS 26 device. Signs on a **free personal team**
+  (no entitlements needed; short share text can ride inline, and long text uses
+  a token-bound pasteboard carrier with opportunistic inbox fallback).
 
-## Build & run
+## Build & run — macOS
 
 ```bash
-# Build everything (debug)
+# Build everything (debug, mock generator, CLT is enough)
 swift build
 
-# Run the test suite (XCTest/swift-testing aren't in the CLT, so tests are an executable)
+# Run the test suite (XCTest isn't in the CLT, so tests are an executable)
 swift run ReplyLocalTests
 
 # Build, bundle, and ad-hoc sign a runnable ReplyLocal.app
@@ -44,92 +65,30 @@ CONFIG=release Scripts/bundle.sh
 open dist/ReplyLocal.app
 ```
 
-On first launch you'll see onboarding: a privacy explainer, the model step
-(recommended tier based on your memory), and guided permissions.
-
-### Grant permissions
-
-ReplyLocal is **not sandboxed** (required to read `chat.db` and use Accessibility),
-so it ships as a directly-distributed Developer ID app per the PRD. Grant these in
-**System Settings > Privacy & Security** (the app deep-links you there):
-
-- **Full Disk Access** (PERM-1): read conversations from `~/Library/Messages/chat.db`
-  (read-only). Without it, use the manual paste fallback.
-- **Accessibility** (PERM-3): insert a draft into the Messages compose field.
-  Without it, ReplyLocal copies the draft to your clipboard.
-
-> TCC ties grants to the app's code signature. With ad-hoc signing the grant may
-> reset across rebuilds; sign with a stable local identity via
-> `CODESIGN_IDENTITY="Apple Development: you@example.com" Scripts/bundle.sh` to
-> avoid re-granting.
-
-### Using it
-
-- **Flow B (in-app):** pick a conversation in the sidebar -> *Generate replies* ->
-  edit/regenerate -> *Insert* (or *Copy*).
-- **Flow C (global hotkey):** open a conversation in Messages, press **Cmd-Shift-R**,
-  and ReplyLocal drafts replies for that focused conversation.
-- Tone presets (Warm, Casual, Professional, Concise, Funny, Apologetic, Firm),
-  one-tap modifiers (Shorter, Longer, More formal, Add emoji), and a translate field.
-
-## Real on-device inference (MLX)
-
-This links [`ml-explore/mlx-swift-lm`](https://github.com/ml-explore/mlx-swift-lm)
-and swaps in `MLXReplyGenerator`, which loads Gemma 4 (E2B/E4B/12B via
-`LLMRegistry`) and generates drafts on-device. Weights download on first generation
-(into the Hugging Face cache).
-
-Requires **full Xcode** plus the **Metal toolchain** (MLX compiles Metal shaders;
-plain `swift build` cannot, so the MLX path uses `xcodebuild`):
+Real on-device Gemma (requires full Xcode; MLX compiles Metal kernels):
 
 ```bash
 # One-time: install the Metal toolchain component
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   xcodebuild -downloadComponent MetalToolchain
 
-# Build + bundle + sign the real-inference app.
-# bundle.sh detects REPLYLOCAL_ENABLE_MLX and builds via xcodebuild
-# (-skipMacroValidation), embedding mlx-swift_Cmlx.bundle/default.metallib.
 REPLYLOCAL_ENABLE_MLX=1 CONFIG=release Scripts/bundle.sh
 open dist/ReplyLocal.app
+
+# Headless inference smoke test / cache warming; bundle.sh builds MLXSmoke too
+# Usage: MLXSmoke [tier] [--drafts N] (default 1; clamps to 1...4)
+.xcbuild/Build/Products/Release/MLXSmoke compact --drafts 3
 ```
 
-You can verify inference headlessly with the bundled CLI:
+Grant **Full Disk Access** (read conversations; else paste manually) and
+**Accessibility** (insert into the compose field; else clipboard fallback) in
+System Settings when onboarding deep-links you there.
 
-```bash
-.xcbuild/Build/Products/Release/MLXSmoke efficient
-# -> [MLXSmoke] DRAFT (warm): Yes, I'm still on for 7pm! ...
-```
+> **Memory:** on an 8 GB Mac the app recommends (and defaults to) the ~1 GB
+> Compact tier — Gemma 3 1B QAT 4-bit. The Gemma 4 tiers need 12 GB+ of unified
+> memory to load without thrashing.
 
-> **Memory:** Gemma 4 E2B (4-bit) is ~3.6 GB. On an 8 GB Mac, close memory-heavy
-> apps (especially the iOS Simulator — `xcrun simctl shutdown all`) before the first
-> generation, or the model load will thrash swap. With headroom, a draft generates
-> in a few seconds.
-
-## iOS app (ReplyLocal for iPhone)
-
-An iOS companion app lives in `ios/` and targets **iOS 26**. iOS sandboxing
-forbids reading `chat.db` or filling another app's compose field, so the flow
-is: **paste or share** the message in, drafts stream on-device, then **Copy**
-(paste into your Messages thread) or **Messages** (opens a new-message composer
-pre-filled via `sms:&body=`).
-
-Inference picks the best engine for the device (memory-first ladder):
-
-1. **Apple Foundation Models** (iPhone 15 Pro+ with Apple Intelligence): the
-   system model runs in an OS-managed process — no weights to download, app
-   memory stays at UI size (tens of MB), 3 drafts per generate.
-2. **MLX Gemma 3 1B compact** (older iPhones with an A14+/Metal-3 GPU): runs
-   in-process (~1 GB while active; one-time download) with a jetsam-aware
-   memory preflight, 1 draft x 120 tokens per generate (Regenerate for
-   alternatives), and the model is freed on backgrounding / after 2 min idle.
-3. **Demo generator** on hardware that can run neither (and in the Simulator
-   without host Apple Intelligence).
-
-The share extension passes the selected text **inline in the URL**
-(`replylocal://draft?text=…`), so the app needs **no entitlements** — automatic
-signing works on a **free personal team** (App Groups, which free teams cannot
-provision, are used only opportunistically).
+## Build & run — iOS
 
 ```bash
 # Generate the Xcode project (xcodegen reads project.yml)
@@ -138,17 +97,23 @@ xcodegen generate
 # Compile-check without signing
 xcodebuild -project ReplyLocalIOS.xcodeproj -scheme ReplyLocalMobile \
   -destination 'generic/platform=iOS' -derivedDataPath .xcbuild-ios \
+  -skipMacroValidation -skipPackagePluginValidation \
   CODE_SIGNING_ALLOWED=NO build
 
-# Deploy to your iPhone: open the project in Xcode, pick your device, Run.
-# (One-time: Xcode > Settings > Accounts > add your Apple ID; enable
-#  Developer Mode on the iPhone. A free personal team works — apps expire
-#  after 7 days and need a re-run from Xcode.)
+# Deploy: open in Xcode, pick your iPhone, Run. A free personal team works
+# (7-day expiry). One-time device setup: enable Developer Mode on the iPhone.
 open ReplyLocalIOS.xcodeproj
 ```
 
-The share extension (`ReplyLocalShare`) accepts shared text from any app,
-drops it in the App Group inbox, and opens ReplyLocal to draft immediately.
+In the app: onboarding (privacy explainer; iPhones on the in-process Gemma
+engine also get a one-time ~1 GB model download step) → paste text or pick a
+screenshot → confirm what OCR read → streamed drafts with tones/modifiers →
+Copy or open Messages.
+
+> The `com.apple.developer.kernel.increased-memory-limit` entitlement is **not**
+> used: the compact 1B tier fits a phone's jetsam budget without it (that
+> entitlement is only needed if the larger E2B tier is ever enabled on-phone,
+> which also requires a paid developer account).
 
 ## Architecture
 
@@ -156,47 +121,60 @@ drops it in the App Group inbox, and opens ReplyLocal to draft immediately.
 Sources/
   ReplyLocalCore/            # Pure, unit-tested logic (no MLX, no UI) — shared macOS + iOS
     Ingestion/               # ChatDBMessageStore (GRDB, read-only), AttributedBodyDecoder, ManualContext
-    Generation/              # ReplyGenerator protocol, PromptBuilder, Tone/Draft types, MockReplyGenerator
+    Generation/              # ReplyGenerator protocol, PromptBuilder (per-draft + multi-draft),
+                             # DraftParser (sentinel split), Tone/Draft types, MockReplyGenerator
+    Vision/                  # RecognizedLine, ConversationParser (OCR → who-said-what),
+                             # ParsedConversation (+ bridge into ConversationContext)
     Handoff/                 # DraftHandoff protocol, RecipientGuard (FR-15)
-    Models/                  # ModelTier, MemoryAdvisor, ModelStorage, HuggingFaceModelDownloader
+    Models/                  # ModelTier, MemoryAdvisor, ModelStorage (+ integrity check),
+                             # HuggingFaceModelDownloader (+ disk pre-check), ThermalGuard
     Permissions/             # PermissionsManager (FDA/Accessibility status, settings deep links)
-  ReplyLocalInference/       # MLXReplyGenerator (macOS; only built with REPLYLOCAL_ENABLE_MLX=1)
+  ReplyLocalInference/       # MLXReplyGenerator (single- and multi-draft strategies;
+                             # macOS builds it with REPLYLOCAL_ENABLE_MLX=1, iOS compiles it directly)
   ReplyLocalFM/              # FoundationModelReplyGenerator (Apple system model, iOS 26/macOS 26)
-  ReplyLocalApp/             # macOS SwiftUI app: AppState + windows, menu bar, onboarding, settings, AX/clipboard inserters, hotkey
+  ReplyLocalApp/             # macOS SwiftUI app: AppState, windows, menu bar, onboarding,
+                             # settings, AX/clipboard inserters, global hotkey
 ios/
-  ReplyLocalMobile/          # iOS SwiftUI app (paste/share -> drafts -> Copy / sms: composer)
-  ReplyLocalShare/           # Share extension (App Group hand-off to the app)
-  Shared/                    # ShareInbox (App Group), compiled into both iOS targets
-Tests/ReplyLocalTests/       # Executable test runner + fixtures
+  ReplyLocalMobile/          # iOS SwiftUI app: input capture (paste/screenshot), Vision OCR,
+                             # screenshot review, streamed multi-draft UI, onboarding, settings
+  ReplyLocalShare/           # Share extension (short inline URL or tokenized clipboard intent)
+  Shared/                    # Token-bound share handoff + opportunistic App Group inbox
+Tests/ReplyLocalTests/       # Executable test runner (586 checks) + fixtures
 Scripts/bundle.sh            # Assemble + sign the macOS .app
 project.yml                  # xcodegen spec for ReplyLocalIOS.xcodeproj
 Resources/                   # macOS Info.plist, entitlements (App Sandbox off)
 ```
 
-Services are protocol-driven (per PRD risk R2) so the `chat.db` reader, generator,
-and hand-off can be swapped (real vs. mock) without touching the rest of the app.
-
-## What's covered (MVP) vs. deferred (v1.0)
-
-**Implemented:** FR-1/2/3 (model tiering, resumable checksummed download, switch/remove),
-FR-4/6/7 (read conversations, context assembly, manual fallback), FR-8/9/11/12
-(on-device draft generation, tones, regenerate/edit, streaming), FR-13/15 (insert +
-recipient guard), FR-19 (AI labeling); NFR-1/2/3/4/12 (on-device, no egress,
-read-only DB, local-only storage + one-click delete, offline); PERM-1/3.
-
-**Deferred to v1.0:** proactive `chat.db` watcher (FR-5), send-with-confirmation via
-Apple Events (FR-14, PERM-2), on-device safety filter (FR-18), style personalization
-applied to real model (FR-17), notifications (PERM-4), pure no-Dock menu-bar agent,
-and a notarized Developer ID release.
+Services are protocol-driven so the `chat.db` reader, generator (mock / MLX /
+Foundation Models), and hand-off can be swapped without touching the rest of
+the app.
 
 ## Privacy
 
-All drafting runs locally. The Messages database is opened **read-only** and never
-modified. An automated test (`NFR-2`) asserts that a full generation pass makes zero
-network requests. Local data (models, style examples, drafts, settings) can be
-removed in one action from **Settings > Privacy**.
+All drafting runs locally. The Messages database is opened **read-only** and
+never modified. An automated test (NFR-2) asserts that a full generation pass
+makes zero network requests. Screenshots are OCR'd on-device and the user
+reviews exactly what was read before anything reaches the model. Local data
+(models, style examples, drafts, settings) can be removed in one action from
+**Settings → Privacy** on macOS; the iOS app stores no message content at all.
+
+## What's covered (MVP) vs. deferred (v1.0)
+
+**Implemented:** model tiering + resumable checksummed download + integrity
+verification + switch/remove; conversation ingestion (macOS) and paste/share/
+screenshot capture (iOS); on-device multi-draft generation with tones,
+modifiers, regenerate, inline edit, streaming; insert with recipient guard
+(macOS) and copy/`sms:` hand-off (iOS); AI labeling; thermal-aware token caps;
+on-device-only guarantees with a no-network test.
+
+**Deferred to v1.0:** proactive `chat.db` watcher, send-with-confirmation via
+Apple Events, on-device safety filter, style personalization applied to the
+real model, notifications, keyboard extension, translation UI on iOS, notarized
+Developer ID release.
 
 ## License / model use
 
-Gemma 4 is Apache-2.0; honor the Gemma Prohibited Use Policy. ReplyLocal augments
-Apple Messages and never edits or deletes your message history.
+Gemma is provided by Google under the **Apache License 2.0** and use is subject
+to the **Gemma Prohibited Use Policy**. Weights are downloaded from Hugging Face
+at runtime and never bundled or redistributed. ReplyLocal augments Apple
+Messages and never edits or deletes your message history.

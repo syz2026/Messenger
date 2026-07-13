@@ -1,9 +1,9 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// Share-sheet entry point: grabs the shared plain text, drops it in the App
-/// Group inbox for the main app, best-effort opens the app, and dismisses.
-/// Does zero inference — stays far below extension memory limits.
+/// Share-sheet entry point: short text uses an inline draft URL; long text uses
+/// token-bound pasteboard transport with opportunistic inbox backup. The
+/// extension does zero inference, staying well below memory limits.
 final class ShareViewController: UIViewController {
     private let statusLabel = UILabel()
 
@@ -31,18 +31,28 @@ final class ShareViewController: UIViewController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let text, !text.isEmpty {
-                    // Primary hand-off: the payload travels INSIDE the URL, so no
-                    // App Group entitlement is needed (free-team signable). The
-                    // inbox write is opportunistic (works if a group is provisioned);
-                    // the clipboard is the last-resort carrier if the app can't be
-                    // opened from the share sheet.
-                    ShareInbox.write(text)
-                    UIPasteboard.general.string = text
-                    let opened = self.openMainApp(with: text)
-                    self.statusLabel.text = opened
-                        ? "Drafting in ReplyLocal…"
-                        : "Copied. Open ReplyLocal and tap Paste to draft a reply."
-                    self.finish(after: opened ? 0.4 : 1.4)
+                    // Entitlement-free hand-off: short text rides inline in the URL.
+                    // Longer text uses token-bound clipboard/inbox transport and the
+                    // URL carries only that tokenized clipboard intent.
+                    let clipboardToken = text.count > SharedTextHandoff.maxInlineCharacters
+                        ? UUID().uuidString
+                        : nil
+
+                    ShareInbox.write(text, token: clipboardToken)
+
+                    var pasteboardItem: [String: Any] = [UTType.plainText.identifier: text]
+                    if let clipboardToken {
+                        pasteboardItem[SharedTextHandoff.pasteboardTokenType] = clipboardToken
+                    }
+                    UIPasteboard.general.setItems([pasteboardItem], options: [:])
+
+                    self.openMainApp(with: text, clipboardToken: clipboardToken) { [weak self] opened in
+                        guard let self else { return }
+                        self.statusLabel.text = opened
+                            ? "Drafting in ReplyLocal…"
+                            : "Copied. Open ReplyLocal and tap Paste to draft a reply."
+                        self.finish(after: opened ? 0.4 : 1.4)
+                    }
                 } else {
                     self.statusLabel.text = "No text found to share."
                     self.finish(after: 1.0)
@@ -82,20 +92,27 @@ final class ShareViewController: UIViewController {
     /// Extensions can't call UIApplication.shared; walk the responder chain and
     /// invoke open(_:) selector-wise. Blocked in some contexts — the clipboard
     /// (and, when provisioned, the App Group inbox) carries the payload then.
-    /// The text rides inline in the URL so the hand-off needs no entitlements.
-    @discardableResult
-    private func openMainApp(with text: String) -> Bool {
-        let capped = String(text.prefix(2000))   // keep the URL a sane size
-        let encoded = capped.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        guard let url = URL(string: "replylocal://draft?text=\(encoded)") else { return false }
+    /// The helper decides URL shape: inline text for small payloads, tokenized
+    /// clipboard intent for larger payloads (never truncating long content).
+    private func openMainApp(with text: String,
+                             clipboardToken: String?,
+                             completion: @escaping @MainActor (Bool) -> Void) {
+        guard let url = SharedTextHandoff.appURL(for: text, clipboardToken: clipboardToken) else {
+            completion(false)
+            return
+        }
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {
-                application.open(url, options: [:], completionHandler: nil)
-                return true
+                application.open(url, options: [:]) { opened in
+                    Task { @MainActor in
+                        completion(opened)
+                    }
+                }
+                return
             }
             responder = current.next
         }
-        return false
+        completion(false)
     }
 }

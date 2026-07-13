@@ -6,6 +6,7 @@ import ReplyLocalCore
 /// Also reused in Settings for switching/removing models (FR-3).
 struct ModelDownloadView: View {
     @ObservedObject var manager: ModelManager
+    var onRemove: ((ModelTier) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -23,6 +24,10 @@ struct ModelDownloadView: View {
                 }
             }
             .pickerStyle(.radioGroup)
+            // A tier switch mid-download is how a captured, in-progress
+            // download can complete and mark the newly-selected, undownloaded
+            // tier as installed (defect C) — disable the picker while busy.
+            .disabled(manager.isBusy)
 
             tierDetail(manager.selectedTier)
 
@@ -56,59 +61,81 @@ struct ModelDownloadView: View {
 
     @ViewBuilder
     private var statusSection: some View {
-        switch manager.state {
-        case .idle:
-            Button {
-                manager.startDownload()
-            } label: {
-                Label("Download \(manager.selectedTier.modelName)", systemImage: "arrow.down.circle.fill")
-            }
-            .buttonStyle(.borderedProminent)
-
-        case .listing:
+        // Takes priority over `manager.state`, which can still read a stale
+        // `.installed`/`.idle` for the whole wipe (deleteAllLocalData() only
+        // forces `.cancelling` if a download happened to be active) — without
+        // this check the Install/Remove button below would stay live and
+        // clickable while model files are being unlinked.
+        if manager.isResetting {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Preparing download…").foregroundStyle(.secondary)
+                Text("Deleting local data…").foregroundStyle(.secondary)
             }
+        } else {
+            switch manager.state {
+            case .idle:
+                Button {
+                    manager.startDownload()
+                } label: {
+                    Label("Download \(manager.selectedTier.modelName)", systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
 
-        case .downloading(let fraction):
-            VStack(alignment: .leading, spacing: 6) {
-                ProgressView(value: fraction)
-                HStack {
-                    Text("\(Int(fraction * 100))% downloaded")
+            case .listing:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Preparing download…").foregroundStyle(.secondary)
+                }
+
+            case .downloading(let fraction):
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: fraction)
+                    HStack {
+                        Text("\(Int(fraction * 100))% downloaded")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Cancel") { manager.cancelDownload() }
+                            .controlSize(.small)
+                    }
+                }
+
+            case .verifying:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Verifying integrity…").foregroundStyle(.secondary)
+                }
+
+            case .cancelling:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Cancelling…").foregroundStyle(.secondary)
+                }
+
+            case .installed:
+                HStack(spacing: 10) {
+                    Label("Installed", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(byteString(manager.sizeOnDisk(manager.selectedTier)))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Cancel") { manager.cancelDownload() }
+                    Button("Remove", role: .destructive) {
+                        if let onRemove {
+                            onRemove(manager.selectedTier)
+                        } else {
+                            manager.remove(manager.selectedTier)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.callout)
+                    Button("Try again") { manager.startDownload() }
                         .controlSize(.small)
                 }
-            }
-
-        case .verifying:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Verifying integrity…").foregroundStyle(.secondary)
-            }
-
-        case .installed:
-            HStack(spacing: 10) {
-                Label("Installed", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Text(byteString(manager.sizeOnDisk(manager.selectedTier)))
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Remove", role: .destructive) {
-                    manager.remove(manager.selectedTier)
-                }
-                .controlSize(.small)
-            }
-
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 6) {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .font(.callout)
-                Button("Try again") { manager.startDownload() }
-                    .controlSize(.small)
             }
         }
     }

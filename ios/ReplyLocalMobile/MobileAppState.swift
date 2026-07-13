@@ -1,20 +1,23 @@
 import Foundation
 import Metal
 import SwiftUI
+import PhotosUI
+import ImageIO
+import UniformTypeIdentifiers
 import ReplyLocalCore
 #if canImport(FoundationModels)
 import ReplyLocalFM
 #endif
 
-/// Central state for the iOS app. iOS sandboxing forbids reading chat.db, so the
-/// pipeline is manual-context only: text arrives by paste, the share extension,
-/// or the replylocal:// URL scheme.
+/// Central state for the iOS app. iOS sandboxing forbids reading chat.db, so
+/// input arrives by paste/typing, a conversation screenshot (on-device OCR),
+/// the share extension, or the replylocal:// URL scheme.
 ///
 /// Engine ladder (memory-first):
 /// 1. Apple Foundation Models — system model out-of-process; app stays UI-size.
 /// 2. MLX Gemma 3 1B compact — for iPhones without Apple Intelligence; in-process
-///    (~1 GB peak) with jetsam-aware preflight, 1 draft x 120 tokens, unloaded on
-///    backgrounding and after idle.
+///    with jetsam-aware preflight, single-pass multi-draft generation, unloaded
+///    on backgrounding and after idle.
 /// 3. Demo generator — only where neither engine exists (e.g. Simulator w/o AI).
 @MainActor
 final class MobileAppState: ObservableObject {
@@ -23,19 +26,28 @@ final class MobileAppState: ObservableObject {
         case gemmaCompact        // MLX Gemma 3 1B QAT 4-bit (in-process, older phones)
         case demo                // MockReplyGenerator
     }
-    // Input
-    @Published var inputText = ""
 
-    // Drafting
-    @Published var tone: Tone { didSet { UserDefaults.standard.set(tone.rawValue, forKey: Keys.tone) } }
-    @Published var activeModifiers: Set<DraftModifier> = []
-    @Published var drafts: [Draft] = []
-    @Published var isGenerating = false
-    @Published var generationError: String?
+    // Navigation (also driven by share-extension / URL intake)
+    @Published var path: [MobileRoute] = []
+
+    // Home input
+    @Published var inputText = ""
+    @Published var isProcessingImage = false
+    @Published var errorMessage: String?
+
+    // Hand-off feedback
     @Published var statusMessage: String?
 
-    // Settings
+    // Preferences (local-only, UserDefaults; no account, no sync)
+    @Published var tone: Tone { didSet { UserDefaults.standard.set(tone.rawValue, forKey: Keys.tone) } }
+    @Published var draftCount: Int { didSet { UserDefaults.standard.set(draftCount, forKey: Keys.draftCount) } }
     @Published var styleExamples: [String] { didSet { UserDefaults.standard.set(styleExamples, forKey: Keys.styleExamples) } }
+    @Published var hasCompletedOnboarding: Bool { didSet { UserDefaults.standard.set(hasCompletedOnboarding, forKey: Keys.onboarding) } }
+    /// True once the in-process model finished a load (weights are on disk), so
+    /// the "first generation downloads ~1 GB" notice only shows when relevant.
+    @Published private(set) var modelPrepared: Bool {
+        didSet { UserDefaults.standard.set(modelPrepared, forKey: Keys.modelPrepared) }
+    }
 
     /// Which engine drives drafting on this device (fixed at launch).
     let engine: Engine
@@ -45,20 +57,30 @@ final class MobileAppState: ObservableObject {
     /// True when a real on-device model generates drafts (FM or Gemma).
     var usingRealModel: Bool { engine != .demo }
 
-    private let generator: ReplyGenerator
-    private var generateTask: Task<Void, Never>?
+    /// The compact-model banner/onboarding step only applies to the MLX engine.
+    var needsModelDownload: Bool { engine == .gemmaCompact && !modelPrepared }
+
+    let generator: ReplyGenerator
+    private let extractor = ScreenshotTextExtractor()
+    private let parser = ConversationParser()
     private var idleUnloadTask: Task<Void, Never>?
-    private var regenerationNonce = 0
 
     enum Keys {
         static let tone = "defaultTone"
+        static let draftCount = "draftCount"
         static let styleExamples = "styleExamples"
+        static let onboarding = "hasCompletedOnboarding"
+        static let modelPrepared = "modelPreparedOnce"
     }
 
     init() {
         let defaults = UserDefaults.standard
         self.tone = defaults.string(forKey: Keys.tone).flatMap(Tone.init(rawValue:)) ?? .warm
+        let storedCount = defaults.integer(forKey: Keys.draftCount)
+        self.draftCount = storedCount == 0 ? 3 : min(4, max(2, storedCount))
         self.styleExamples = defaults.stringArray(forKey: Keys.styleExamples) ?? []
+        self.hasCompletedOnboarding = defaults.bool(forKey: Keys.onboarding)
+        self.modelPrepared = defaults.bool(forKey: Keys.modelPrepared)
 
         // Engine ladder: FM -> MLX Gemma compact -> demo. A debug override
         // (REPLYLOCAL_FORCE_ENGINE=gemma|demo) exists for headless testing only.
@@ -110,7 +132,7 @@ final class MobileAppState: ObservableObject {
         // Headless-testing intake (simctl launch with SIMCTL_CHILD_…); inert in normal
         // use. Routes through the real inbox so the write->consume path is exercised.
         if let test = ProcessInfo.processInfo.environment["REPLYLOCAL_TEST_TEXT"],
-           drafts.isEmpty, !isGenerating {
+           path.isEmpty {
             ShareInbox.write(test)
         }
         if let shared = ShareInbox.consume() {
@@ -118,117 +140,157 @@ final class MobileAppState: ObservableObject {
         }
     }
 
-    /// Handles replylocal://draft?text=... (from the share extension or Shortcuts).
+    /// Handles replylocal://draft hand-offs:
+    /// - inline text for short payloads
+    /// - tokenized clipboard/inbox intent for long payloads
     func handle(url: URL) {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
-        let text = components.queryItems?.first { $0.name == "text" }?.value
-        if let text, !text.isEmpty {
+        switch SharedTextHandoff.intent(from: url) {
+        case .inlineText(let text):
             // Explicit payload wins: drop any stale inbox entry so a later
-            // .task/scenePhase checkInbox can't start a second, competing generate.
+            // .task/scenePhase checkInbox can't push a second, competing screen.
             _ = ShareInbox.consume()
             receive(text: text)
-        } else {
-            checkInbox()   // bare replylocal://draft -> the payload is in the inbox
+        case .clipboardPayload(let token):
+            if let shared = ShareInbox.consume(expectedToken: token) {
+                receive(text: shared)
+                return
+            }
+            if let clipboard = matchingClipboardText(for: token) {
+                receive(text: clipboard)
+                return
+            }
+            errorMessage = "Shared text wasn't received automatically. Tap Paste to continue."
+        case .inboxOrDefault:
+            checkInbox()   // bare replylocal://draft -> check opportunistic inbox
         }
     }
 
     private func receive(text: String) {
-        inputText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !inputText.isEmpty else { return }
-        generate()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        inputText = trimmed
+        errorMessage = nil
+        // Shared text goes straight to drafting; replace any stale stack so two
+        // share actions in a row don't pile up screens.
+        path = [.drafts(.fromIncomingText(trimmed, source: .sharedText))]
     }
 
-    // MARK: - Drafting
+    private func matchingClipboardText(for token: String) -> String? {
+        guard !token.isEmpty else { return nil }
+        for item in UIPasteboard.general.items {
+            guard let itemToken = item[SharedTextHandoff.pasteboardTokenType] as? String,
+                  itemToken == token else { continue }
 
-    func toggle(_ modifier: DraftModifier) {
-        if activeModifiers.contains(modifier) { activeModifiers.remove(modifier) }
-        else { activeModifiers.insert(modifier) }
-    }
+            if let text = item[UTType.plainText.identifier] as? String,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
 
-    func generate() {
-        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            generationError = "Paste the message you want to reply to."
-            return
-        }
-        // Memory/perf budget per engine: FM is out-of-process (3 drafts is cheap);
-        // Gemma runs in-process on older phones, so default to a single, shorter
-        // draft — Regenerate covers alternatives without tripling the KV cache.
-        var sampling = SamplingParameters.gemmaDefault
-        if engine == .gemmaCompact { sampling.maxTokens = 120 }
-        let request = DraftRequest(
-            context: ManualContext.fromPasted(trimmed),
-            tone: tone,
-            modifiers: Array(activeModifiers),
-            count: engine == .gemmaCompact ? 1 : 3,
-            styleExamples: styleExamples,
-            sampling: sampling,
-            regenerationNonce: regenerationNonce
-        )
+            if let text = item[UTType.text.identifier] as? String,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
 
-        generateTask?.cancel()
-        idleUnloadTask?.cancel()
-        drafts = []
-        generationError = nil
-        statusMessage = nil
-        isGenerating = true
-        if engine == .gemmaCompact, !modelLoadedOnce {
-            statusMessage = "First generation downloads the compact model (~1 GB, one time)…"
-        }
-        Diagnostics.log("ios generate start: tone=\(tone.rawValue) engine=\(engine.rawValue)")
-
-        let gen = generator
-        generateTask = Task { [weak self] in
-            guard let self else { return }
-            var working: [Int: Draft] = [:]
-            do {
-                for try await event in gen.generate(request) {
-                    switch event {
-                    case .draftStarted(let index, let draftTone):
-                        working[index] = Draft(text: "", tone: draftTone)
-                    case .token(let index, let text):
-                        working[index]?.text += text
-                    case .draftFinished(let index, let fullText):
-                        if let existing = working[index] {
-                            working[index] = Draft(id: existing.id, text: fullText, tone: existing.tone)
-                        }
-                    case .allFinished:
-                        break
-                    }
-                    // A cancelled consumer's stream ends normally (returns nil, no
-                    // throw) — never let a superseded task overwrite the state the
-                    // replacement generation just set.
-                    guard !Task.isCancelled else { return }
-                    self.drafts = working.keys.sorted().compactMap { working[$0] }
-                }
-                guard !Task.isCancelled else { return }
-                self.isGenerating = false
-                self.modelLoadedOnce = true
-                if self.statusMessage?.hasPrefix("First generation") == true { self.statusMessage = nil }
-                Diagnostics.log("ios generate done: drafts=\(self.drafts.count)")
-                self.scheduleIdleUnload()
-            } catch is CancellationError {
-                // Superseded task: the replacement owns the state now.
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.generationError = error.localizedDescription
-                self.isGenerating = false
-                Diagnostics.log("ios generate error: \(error.localizedDescription)")
+            if let data = item[UTType.plainText.identifier] as? Data,
+               let text = String(data: data, encoding: .utf8),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
             }
         }
+        return nil
     }
 
-    private var modelLoadedOnce = false
+    // MARK: - Home input → navigation
 
-    /// MLX requires a real Metal-3 GPU (A14+/M-family). The Simulator's Metal stack
-    /// (and very old devices) fail INSIDE MLX's C++ with an uncatchable abort, so
-    /// this must be decided up-front rather than caught at load time.
-    nonisolated static var mlxDeviceSupported: Bool {
-        #if targetEnvironment(simulator)
-        return false
-        #else
-        return MTLCreateSystemDefaultDevice()?.supportsFamily(.metal3) ?? false
-        #endif
+    var canGenerateFromText: Bool {
+        !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Reads the clipboard — only as an explicit user action (NFR-6).
+    func pasteFromClipboard() {
+        if let string = UIPasteboard.general.string, !string.isEmpty {
+            inputText = string
+            errorMessage = nil
+        }
+    }
+
+    func generateFromText() {
+        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        errorMessage = nil
+        push(.drafts(.fromIncomingText(trimmed)))
+    }
+
+    func startDrafts(with conversation: ParsedConversation) {
+        push(.drafts(conversation))
+    }
+
+    /// Push a route, ignoring a duplicate of the same kind already on top —
+    /// a fast double-tap would otherwise push two identical screens (contexts
+    /// carry fresh UUIDs, so value equality can't catch this).
+    private func push(_ route: MobileRoute) {
+        switch (route, path.last) {
+        case (.drafts, .some(.drafts)), (.review, .some(.review)):
+            return
+        default:
+            path.append(route)
+        }
+    }
+
+    /// OCR a picked screenshot on-device, then route to the review step (R4).
+    func process(_ item: PhotosPickerItem?) async {
+        guard let item else { return }
+        isProcessingImage = true
+        errorMessage = nil
+        defer { isProcessingImage = false }
+
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let image = Self.downsampledImage(from: data) else {
+                errorMessage = "That image couldn't be loaded."
+                return
+            }
+            let lines = try await extractor.recognizeLines(in: image)
+            let conversation = parser.parse(lines: lines)
+            guard !conversation.isEmpty else {
+                errorMessage = "Couldn't find any text in that screenshot. Try another image, or paste the message instead."
+                return
+            }
+            push(.review(conversation))
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Decode with a bounded size (the picker allows any photo, not just
+    /// screenshots): full-resolution 48MP/HEIC images through Vision OCR can
+    /// spike memory into jetsam territory. The thumbnail transform also bakes
+    /// in EXIF orientation, and 4096px preserves plenty of detail for OCR.
+    private static func downsampledImage(from data: Data, maxPixel: CGFloat = 4096) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
+    // MARK: - Model lifecycle
+
+    /// Explicitly download + load the in-process model (onboarding / settings).
+    /// No-op for Foundation Models and the demo generator.
+    func prepareModel() async throws {
+        try await generator.prepare()
+        markModelPrepared()
+        scheduleIdleUnload()
+    }
+
+    func markModelPrepared() {
+        guard engine == .gemmaCompact, !modelPrepared else { return }
+        modelPrepared = true
     }
 
     /// Frees the in-process model when the app leaves the foreground or sits idle,
@@ -242,26 +304,30 @@ final class MobileAppState: ObservableObject {
         Diagnostics.log("ios unload: backgrounded")
     }
 
-    private func scheduleIdleUnload() {
+    func scheduleIdleUnload() {
         guard engine == .gemmaCompact else { return }
         idleUnloadTask?.cancel()
         idleUnloadTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 120 * 1_000_000_000)   // 2 min idle
-            guard let self, !Task.isCancelled, !self.isGenerating else { return }
+            guard let self, !Task.isCancelled else { return }
             await self.generator.unload()
             Diagnostics.log("ios unload: idle")
         }
     }
 
-    func regenerate() {
-        regenerationNonce += 1
-        generate()
+    func cancelIdleUnload() {
+        idleUnloadTask?.cancel()
     }
 
-    func updateDraftText(_ id: UUID, to text: String) {
-        guard let index = drafts.firstIndex(where: { $0.id == id }) else { return }
-        let original = drafts[index]
-        drafts[index] = Draft(id: original.id, text: text, tone: original.tone)
+    /// MLX requires a real Metal-3 GPU (A14+/M-family). The Simulator's Metal stack
+    /// (and very old devices) fail INSIDE MLX's C++ with an uncatchable abort, so
+    /// this must be decided up-front rather than caught at load time.
+    nonisolated static var mlxDeviceSupported: Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        return MTLCreateSystemDefaultDevice()?.supportsFamily(.metal3) ?? false
+        #endif
     }
 
     // MARK: - Hand-off (iOS: copy, or Messages composer pre-filled via sms:)
@@ -282,7 +348,9 @@ final class MobileAppState: ObservableObject {
         UIPasteboard.general.string = draft.text   // belt & braces: also on clipboard
         UIApplication.shared.open(url) { [weak self] opened in
             if !opened {
-                self?.statusMessage = "Couldn't open Messages — the draft is on your clipboard."
+                Task { @MainActor [weak self] in
+                    self?.statusMessage = "Couldn't open Messages — the draft is on your clipboard."
+                }
             }
         }
     }

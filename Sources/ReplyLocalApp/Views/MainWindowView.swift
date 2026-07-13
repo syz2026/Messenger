@@ -18,6 +18,7 @@ struct MainWindowView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             state.refresh()
+            state.installHotkeyIfNeeded()
         }
     }
 }

@@ -54,14 +54,74 @@ func runModelTests() {
         T.expect(!storage.isInstalled(.efficient), "should start uninstalled")
         let dir = try storage.prepareDirectory(for: .efficient)
         try Data(repeating: 0, count: 2048).write(to: dir.appendingPathComponent("model.safetensors"))
+        // Essential files (config + tokenizer/chat-template) must exist before the
+        // marker is meaningful — isInstalled requires both (see defect A below).
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("config.json"))
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("tokenizer_config.json"))
         try storage.markInstalled(.efficient)
 
-        T.expect(storage.isInstalled(.efficient), "should be installed after marker")
+        T.expect(storage.isInstalled(.efficient), "should be installed after marker + essential files")
         T.expect(storage.sizeOnDisk(.efficient) >= 2048, "size should reflect written bytes")
         T.eq(storage.installedTiers(), [.efficient])
 
         try storage.remove(.efficient)
         T.expect(!storage.isInstalled(.efficient), "remove should clear installation")
         T.eq(storage.sizeOnDisk(.efficient), 0)
+    }
+
+    T.group("model storage: stale marker with missing essentials is not installed (defect A)") {
+        // A `.complete` marker alone must not report installed — otherwise
+        // AppState/UI shows a tier as ready while MLX would silently fall back
+        // to the HF registry/network because the snapshot isn't actually usable.
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ReplyLocalModels-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let storage = ModelStorage(baseDirectory: base)
+
+        let dir = try storage.prepareDirectory(for: .balanced)
+        // Only weights present; no config/tokenizer/chat-template — an
+        // incomplete/corrupted install that nonetheless got marked complete.
+        try Data(repeating: 0, count: 16).write(to: dir.appendingPathComponent("model.safetensors"))
+        try storage.markInstalled(.balanced)
+
+        T.expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(".complete").path),
+                 "marker file should exist on disk")
+        T.expect(!storage.isInstalled(.balanced),
+                 "stale marker with missing essential files must not report installed")
+        T.expect(!storage.installedTiers().contains(.balanced),
+                 "tier with missing essentials must be absent from installedTiers")
+    }
+
+    T.group("model storage: usableSnapshotDirectory gates on installed + verified files") {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ReplyLocalModels-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let storage = ModelStorage(baseDirectory: base)
+
+        T.expect(storage.usableSnapshotDirectory(for: .balanced) == nil, "not installed -> nil")
+
+        let dir = try storage.prepareDirectory(for: .balanced)
+        try Data(repeating: 0, count: 16).write(to: dir.appendingPathComponent("model.safetensors"))
+        try storage.markInstalled(.balanced)
+        T.expect(storage.usableSnapshotDirectory(for: .balanced) == nil,
+                 "installed but missing config/tokenizer/chat template -> nil")
+
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("config.json"))
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("tokenizer_config.json"))
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("tokenizer.json"))
+        T.eq(storage.usableSnapshotDirectory(for: .balanced), dir,
+             "installed + all essential files present -> the tier directory")
+
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("model.safetensors"))
+        T.expect(storage.usableSnapshotDirectory(for: .balanced) == nil,
+                 "installed but missing weights -> nil")
+    }
+
+    T.group("draft model: isEdited round-trips via initializer") {
+        let id = UUID()
+        let original = Draft(id: id, text: "Edited draft", tone: .warm, isEdited: true)
+        let roundTrip = Draft(id: original.id, text: original.text, tone: original.tone, isEdited: original.isEdited)
+        T.expect(roundTrip.isEdited, "isEdited should be preserved")
+        T.eq(roundTrip.id, id)
     }
 }

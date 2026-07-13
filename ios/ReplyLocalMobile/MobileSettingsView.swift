@@ -1,7 +1,8 @@
 import SwiftUI
 import ReplyLocalCore
 
-/// Settings: writing-style examples (used in the prompt) and the privacy story.
+/// Settings: drafting preferences (default tone, drafts per request),
+/// writing-style examples (used in the prompt), the engine, and the privacy story.
 struct MobileSettingsView: View {
     @ObservedObject var state: MobileAppState
     @Environment(\.dismiss) private var dismiss
@@ -10,13 +11,24 @@ struct MobileSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Drafting") {
+                    Picker("Default tone", selection: $state.tone) {
+                        ForEach(Tone.allCases) { tone in
+                            Text(tone.displayName).tag(tone)
+                        }
+                    }
+                    Stepper(value: $state.draftCount, in: 2...4) {
+                        LabeledContent("Drafts per request", value: "\(state.draftCount)")
+                    }
+                }
+
                 Section {
                     if state.styleExamples.isEmpty {
                         Text("Add a few examples of how you write, and drafts will match your style.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(Array(state.styleExamples.enumerated()), id: \.offset) { index, example in
+                    ForEach(Array(state.styleExamples.enumerated()), id: \.offset) { _, example in
                         Text(example)
                     }
                     .onDelete { offsets in
@@ -36,9 +48,35 @@ struct MobileSettingsView: View {
                     Text("Your writing style")
                 }
 
+                if state.engine == .gemmaCompact {
+                    Section("Model") {
+                        LabeledContent("Model", value: ModelTier.compact.modelName + " · 4-bit")
+                        if state.needsModelDownload {
+                            NavigationLink {
+                                ModelPrepareView(state: state)
+                                    .navigationTitle("Download model")
+                                    .navigationBarTitleDisplayMode(.inline)
+                            } label: {
+                                Label("Download model", systemImage: "arrow.down.circle")
+                            }
+                        } else {
+                            LabeledContent("Storage", value: "about \(ByteCountFormatter.string(fromByteCount: ModelTier.compact.approxDownloadBytes, countStyle: .file))")
+                        }
+                    }
+                }
+
                 Section {
                     LabeledContent("Engine", value: engineName)
+                    LabeledContent("Version", value: appVersion)
                     LabeledContent("Privacy", value: "No message content ever leaves this iPhone.")
+                    if state.engine == .gemmaCompact {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Powered by Google Gemma").font(.subheadline.weight(.semibold))
+                            Text("Gemma is provided under the Apache License 2.0 and is subject to the Gemma Prohibited Use Policy. Weights are downloaded from Hugging Face and run on-device.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 } header: {
                     Text("About")
                 } footer: {
@@ -71,5 +109,11 @@ struct MobileSettingsView: View {
         case .demo:
             return "No on-device model is available in this environment; drafts are deterministic samples."
         }
+    }
+
+    private var appVersion: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "—"
+        return "\(version) (\(build))"
     }
 }

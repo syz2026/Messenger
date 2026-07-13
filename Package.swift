@@ -93,6 +93,11 @@ let package = Package(
             dependencies: ["ReplyLocalCore"],
             path: "Sources/ReplyLocalFM"
         ),
+        .target(
+            name: "ReplyLocalSharedHandoff",
+            path: "ios/Shared",
+            sources: ["SharedTextHandoff.swift", "ShareInbox.swift"]
+        ),
         // XCTest / swift-testing are not bundled with the Command Line Tools, so the
         // test suite is a plain executable with a tiny assertion harness. Run it with:
         //   swift run ReplyLocalTests
@@ -101,6 +106,7 @@ let package = Package(
             dependencies: [
                 "ReplyLocalCore",
                 "ReplyLocalFM",
+                "ReplyLocalSharedHandoff",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Tests/ReplyLocalTests",

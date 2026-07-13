@@ -59,13 +59,18 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.replylocal.ios
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: ios/ReplyLocalMobile/Info.plist
-        # No entitlements: the share hand-off carries text inline in the URL, so
-        # the app signs cleanly on a FREE personal team (App Groups don't).
+        # No entitlements: short share text rides inline, and long text uses a
+        # token-bound pasteboard carrier (with opportunistic inbox fallback).
+        # (The increased-memory entitlement is only needed if the larger E2B
+        # tier is ever enabled on-phone; the compact tier fits without it.)
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: 0.1.0
         CURRENT_PROJECT_VERSION: 1
+        ENABLE_PREVIEWS: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     scheme:
       testTargets: []
 

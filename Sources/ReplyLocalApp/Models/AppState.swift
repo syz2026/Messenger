@@ -18,6 +18,7 @@ final class AppState: ObservableObject {
     private let guardian = RecipientGuard()
     private var messageStore: MessageStore?
     private var hotkeyInstalled = false
+    private var cancellables = Set<AnyCancellable>()
     #if MLX_ENABLED
     private var generatorTier: ModelTier?
     #endif
@@ -44,9 +45,16 @@ final class AppState: ObservableObject {
     @Published var isGenerating = false
     @Published var generationError: String?
     @Published var statusMessage: String?
+    /// True for the full duration of `deleteAllLocalData()`, from the moment
+    /// it's invoked until every barrier (cancel download, drain generation,
+    /// unload, remove files, reset settings) has completed. Lets the Privacy
+    /// UI disable/relabel the delete button, and guards generate/hotkey/
+    /// removeModel from racing a wipe that's already unlinking model files.
+    @Published private(set) var isDeletingLocalData = false
 
     // Settings
     @Published var contextDepth: Int { didSet { UserDefaults.standard.set(contextDepth, forKey: Keys.contextDepth) } }
+    @Published var draftCount: Int { didSet { UserDefaults.standard.set(draftCount, forKey: Keys.draftCount) } }
     @Published var styleExamples: [String] { didSet { UserDefaults.standard.set(styleExamples, forKey: Keys.styleExamples) } }
 
     // Onboarding
@@ -56,6 +64,7 @@ final class AppState: ObservableObject {
     private var generateTask: Task<Void, Never>?
     private var idleUnloadTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var deleteAllDataTask: Task<Void, Never>?
     /// When set (e.g. by the global hotkey), the top draft is auto-inserted into
     /// Messages once generation finishes. Never auto-sends (FR-16).
     private var autoInsertAfterGenerate = false
@@ -63,6 +72,7 @@ final class AppState: ObservableObject {
     enum Keys {
         static let tone = "defaultTone"
         static let contextDepth = "contextDepth"
+        static let draftCount = "draftCount"
         static let styleExamples = "styleExamples"
         static let onboarded = "didCompleteOnboarding"
     }
@@ -72,6 +82,8 @@ final class AppState: ObservableObject {
         self.tone = defaults.string(forKey: Keys.tone).flatMap(Tone.init(rawValue:)) ?? .warm
         let depth = defaults.integer(forKey: Keys.contextDepth)
         self.contextDepth = depth == 0 ? 20 : depth
+        let storedCount = defaults.integer(forKey: Keys.draftCount)
+        self.draftCount = storedCount == 0 ? 3 : min(4, max(2, storedCount))
         self.styleExamples = defaults.stringArray(forKey: Keys.styleExamples) ?? []
         self.showOnboarding = !defaults.bool(forKey: Keys.onboarded)
 
@@ -82,25 +94,30 @@ final class AppState: ObservableObject {
         #else
         self.generator = MockReplyGenerator()
         #endif
+
+        // Forward model install/remove changes so the Generate gate/hint
+        // (isGenerateBlockedByMissingModel / missingModelHint) re-renders even
+        // though they're only read from modelManager, not published here —
+        // otherwise a remove/re-download from the separate Settings scene
+        // leaves the button stuck until the next unrelated click (Task 10 fix 2).
+        modelManager.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
     }
 
     /// Returns the generator for the currently-selected tier, rebuilding it if the
     /// user switched tiers (otherwise a tier change would have no effect until the
-    /// app restarts).
-    private func currentGenerator() -> ReplyGenerator {
+    /// app restarts). Callers must have already drained any prior generation
+    /// (see `generate()`) before calling this: on a tier switch it fully awaits
+    /// the old generator's `unload()` before constructing/returning the new one,
+    /// so the old and new models are never resident (loading) at the same time.
+    private func currentGenerator() async -> ReplyGenerator {
         #if MLX_ENABLED
         if generatorTier != modelManager.selectedTier {
             let previous = generator
-            // Wait for any in-flight (already-cancelled) generation to finish
-            // draining before freeing the old model's MLX buffers, so we never
-            // clear the cache while a stream is still evaluating.
-            let pending = generateTask
-            Task {
-                _ = await pending?.value
-                await previous.unload()
-            }
-            generator = MLXReplyGenerator(tier: modelManager.selectedTier)
+            await previous.unload()
+            let newGenerator = MLXReplyGenerator(tier: modelManager.selectedTier)
+            generator = newGenerator
             generatorTier = modelManager.selectedTier
+            return newGenerator
         }
         #endif
         return generator
@@ -113,6 +130,16 @@ final class AppState: ObservableObject {
         #else
         false
         #endif
+    }
+
+    /// Guard for generation when the selected real model tier is missing.
+    var isGenerateBlockedByMissingModel: Bool {
+        usingRealModel && !modelManager.isInstalled(modelManager.selectedTier)
+    }
+
+    var missingModelHint: String? {
+        guard isGenerateBlockedByMissingModel else { return nil }
+        return "Download the \(modelManager.selectedTier.displayName) model in Settings before generating."
     }
 
     // MARK: - Conversations
@@ -221,23 +248,60 @@ final class AppState: ObservableObject {
         let store = messageStore
         let depth = contextDepth
         let toneValue = tone
+        let count = draftCount
         let mods = buildModifiers()
         let styles = styleExamples
         let language = translateLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
         let nonce = regenerationNonce
         let autoInsert = autoInsertAfterGenerate
+        let selectedTier = modelManager.selectedTier
+        let selectedTierInstalled = modelManager.isInstalled(selectedTier)
         autoInsertAfterGenerate = false
 
-        generateTask?.cancel()
+        guard !isDeletingLocalData else {
+            generationError = "Local data is being deleted — try again in a moment."
+            Diagnostics.log("generate: blocked deleteAllLocalData in progress")
+            return
+        }
+        if usingRealModel && !selectedTierInstalled {
+            generationError = "Download the \(selectedTier.displayName) model in Settings before generating."
+            Diagnostics.log("generate: blocked tier not installed \(selectedTier.rawValue)")
+            return
+        }
+
+        let previousTask = generateTask
+        previousTask?.cancel()
         idleUnloadTask?.cancel()
         drafts = []
         generationError = nil
         statusMessage = nil
         isGenerating = true
 
-        let gen = currentGenerator()
         generateTask = Task { [weak self] in
             guard let self else { return }
+
+            // Let the previous generation Task fully end — and, on a tier
+            // switch, let currentGenerator() fully await the old model's
+            // unload() — before touching the generator. Without this a new
+            // generation could start (and begin loading a new tier) while the
+            // just-cancelled one was still draining/unloading, transiently
+            // double-loading models (Task 10-style race).
+            _ = await previousTask?.value
+            guard !Task.isCancelled else {
+                self.isGenerating = false
+                return
+            }
+            let gen = await self.currentGenerator()
+            guard !Task.isCancelled else {
+                self.isGenerating = false
+                return
+            }
+            // The drained previous task's own completion handler (its
+            // `catch is CancellationError` below) may have reset this to
+            // false while we were waiting on it; restore it now that this
+            // run is actually proceeding, so the UI doesn't show "idle" for
+            // a generation that's really in flight.
+            self.isGenerating = true
 
             // Off-main context read (DB query for a selected conversation; cheap for manual).
             let context: ConversationContext? = await Task.detached(priority: .userInitiated) { () -> ConversationContext? in
@@ -264,7 +328,7 @@ final class AppState: ObservableObject {
                 context: context,
                 tone: toneValue,
                 modifiers: mods,
-                count: 3,
+                count: count,
                 styleExamples: styles,
                 targetLanguage: language.isEmpty ? nil : language,
                 regenerationNonce: nonce
@@ -288,6 +352,10 @@ final class AppState: ObservableObject {
                     }
                     self.drafts = working.keys.sorted().compactMap { working[$0] }
                 }
+                // A reconciled-empty phantom draft (e.g. a speculatively-started
+                // index the final parse later deduped away) must never linger
+                // as an empty card — trim it only now that streaming is done.
+                self.drafts.removeAll { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 self.isGenerating = false
                 Diagnostics.log("generate done: drafts=\(self.drafts.count)")
                 if autoInsert, let top = self.drafts.first {
@@ -322,7 +390,7 @@ final class AppState: ObservableObject {
     func updateDraftText(_ id: UUID, to text: String) {
         guard let index = drafts.firstIndex(where: { $0.id == id }) else { return }
         let original = drafts[index]
-        drafts[index] = Draft(id: original.id, text: text, tone: original.tone)
+        drafts[index] = Draft(id: original.id, text: text, tone: original.tone, isEdited: true)
     }
 
     func insert(_ draft: Draft) {
@@ -352,17 +420,47 @@ final class AppState: ObservableObject {
 
     // MARK: - Global hotkey (Flow C)
 
+    private static let hotkeyRegistrationFailurePrefix =
+        "Couldn't register \(GlobalHotkey.displayName) hotkey: "
+
     func installHotkeyIfNeeded() {
         guard !hotkeyInstalled else { return }
-        hotkeyInstalled = true
-        GlobalHotkey.shared.register { [weak self] in
+        let result = GlobalHotkey.shared.register { [weak self] in
             self?.quickDraftForFocusedConversation()
+        }
+        switch result {
+        case .success:
+            hotkeyInstalled = true
+            if let statusMessage, statusMessage.hasPrefix(Self.hotkeyRegistrationFailurePrefix) {
+                self.statusMessage = nil
+            }
+        case .failure(let error):
+            hotkeyInstalled = false
+            statusMessage = Self.hotkeyRegistrationFailurePrefix + error.userFriendlyDescription
+            Diagnostics.log(
+                "hotkey registration failed stage=\(error.stage) osStatus=\(error.osStatus) message=\(error.userFriendlyDescription)"
+            )
         }
     }
 
     /// Drafts replies for the conversation currently focused in Messages (Flow C).
     func quickDraftForFocusedConversation() {
         bringMainWindowToFront()
+
+        // Without this guard, the hotkey can re-enter generate() while a prior
+        // generation is still draining — and if that overlaps a tier switch,
+        // the old tier's weights may still be resident when the new tier's
+        // preflight runs, causing a spurious insufficientMemory on 8 GB
+        // (Task 10 fix 3).
+        guard !isGenerating else {
+            statusMessage = "Already generating — one moment."
+            return
+        }
+
+        guard !isDeletingLocalData else {
+            statusMessage = "Local data is being deleted — try again in a moment."
+            return
+        }
 
         guard permissions.accessibilityStatus() == .granted else {
             statusMessage = "Enable Accessibility to use the \(GlobalHotkey.displayName) hotkey."
@@ -401,28 +499,84 @@ final class AppState: ObservableObject {
         refresh()
     }
 
-    /// Deletes all local data in one action (NFR-4): models, style examples, drafts, settings.
-    func deleteAllLocalData() {
+    /// Removes one model tier after draining any active generation stream.
+    func removeModel(_ tier: ModelTier) {
+        guard !isDeletingLocalData else { return }
         let pending = generateTask
         generateTask?.cancel()
         isGenerating = false
-        let oldGenerator = generator
-        Task {
+        #if MLX_ENABLED
+        let shouldUnload = modelManager.selectedTier == tier || generatorTier == tier
+        let oldGenerator = shouldUnload ? generator : nil
+        #endif
+        Task { [weak self] in
+            guard let self else { return }
             _ = await pending?.value
+            #if MLX_ENABLED
+            if let oldGenerator {
+                await oldGenerator.unload()
+            }
+            #endif
+            self.modelManager.remove(tier)
+        }
+    }
+
+    /// Deletes all local data in one action (NFR-4): models, style examples, drafts, settings.
+    ///
+    /// Guarded by `isDeletingLocalData` against both a second concurrent call
+    /// (re-entrant taps on the destructive button) and races with
+    /// generate/hotkey/removeModel while a wipe is in flight. No file is
+    /// removed until every barrier ahead of it has fully drained: the active
+    /// download is cancelled and awaited, the active generation is awaited,
+    /// and the generator's model is unloaded — only then do we unlink model
+    /// directories and the HF cache, so we never delete weights a load or
+    /// generation is still reading.
+    func deleteAllLocalData() {
+        guard !isDeletingLocalData else { return }
+        isDeletingLocalData = true
+        // Synchronous, before any await below: closes the window in which
+        // ModelManager.select()/startDownload() could otherwise start fresh
+        // work (its `state` alone can still read `.installed`/`.idle` for the
+        // whole wipe) before this Task's own barriers even begin.
+        modelManager.beginReset()
+        statusMessage = nil
+
+        let pendingGeneration = generateTask
+        pendingGeneration?.cancel()
+        idleUnloadTask?.cancel()
+        isGenerating = false
+        let oldGenerator = generator
+
+        deleteAllDataTask = Task { [weak self] in
+            guard let self else { return }
+            await self.modelManager.cancelDownloadAndWait()
+            _ = await pendingGeneration?.value
             await oldGenerator.unload()
+
+            for tier in ModelTier.allCases { self.modelManager.remove(tier) }
+            // Also remove the Hugging Face hub cache where MLX downloads the
+            // weights, so a wipe truly removes the model from disk (NFR-4).
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            for sub in [".cache/huggingface", "Documents/huggingface", "Library/Caches/huggingface"] {
+                try? FileManager.default.removeItem(at: home.appendingPathComponent(sub))
+            }
+            self.modelManager.resetAfterDeletingAllData()
+
+            self.tone = .warm
+            self.contextDepth = 20
+            self.draftCount = 3
+            self.styleExamples = []
+            self.drafts = []
+            self.manualInputText = ""
+            self.activeModifiers = []
+            self.translateLanguage = ""
+            self.generationError = nil
+            self.regenerationNonce = 0
+            let defaults = UserDefaults.standard
+            [Keys.tone, Keys.contextDepth, Keys.draftCount, Keys.styleExamples].forEach(defaults.removeObject(forKey:))
+
+            self.isDeletingLocalData = false
+            self.statusMessage = "All local ReplyLocal data was deleted."
         }
-        for tier in ModelTier.allCases { modelManager.remove(tier) }
-        // Also remove the Hugging Face hub cache where MLX downloads the weights,
-        // so a wipe truly removes the model from disk (NFR-4).
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        for sub in [".cache/huggingface", "Documents/huggingface", "Library/Caches/huggingface"] {
-            try? FileManager.default.removeItem(at: home.appendingPathComponent(sub))
-        }
-        styleExamples = []
-        drafts = []
-        manualInputText = ""
-        let defaults = UserDefaults.standard
-        [Keys.tone, Keys.contextDepth, Keys.styleExamples].forEach(defaults.removeObject(forKey:))
-        statusMessage = "All local ReplyLocal data was deleted."
     }
 }

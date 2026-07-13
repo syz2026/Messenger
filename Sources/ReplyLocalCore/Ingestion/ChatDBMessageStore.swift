@@ -8,11 +8,50 @@ import GRDB
 /// - Queries accept rows where either `text` or `attributedBody` is populated, so
 ///   they work on both pre-Tahoe and macOS 26 databases, decoding `attributedBody`
 ///   on demand.
-/// - If the live database can't be opened (e.g. WAL locking), the store falls back
-///   to a read-only copy in a temp directory.
+/// - Open chain: (1) a plain read-only open of the live path; (2) on failure, a
+///   `file:...?immutable=1` URI open of the same live path — this skips SQLite's
+///   locking protocol entirely, so it can read a live, lock-contended WAL-mode
+///   `chat.db` without the cost of (3), the fallback: a full read-only copy in a
+///   temp directory. GRDB 7.11.1's `Configuration` never sets `SQLITE_OPEN_URI`;
+///   step (2) only works because Apple's system SQLite is compiled with
+///   `SQLITE_USE_URI` (verified via `PRAGMA compile_options`; see
+///   TECHNICAL_REPORT.md "Known constraints").
+/// - Tradeoff of step (2): because the immutable connection never checks
+///   locks, a query can succeed while returning a point-in-time-stale view if
+///   Messages is actively writing underneath it — acceptable for assembling
+///   drafting context, where the model context can just be off by the most
+///   recent message or two, but worth knowing if this store is ever reused
+///   for something that needs strong consistency.
 public final class ChatDBMessageStore: MessageStore, @unchecked Sendable {
-    private let dbQueue: DatabaseQueue
-    private let snapshotDirectory: URL?
+    private enum OpenMode: Sendable {
+        case live
+        case immutable
+        case snapshot
+    }
+
+    private struct State {
+        var dbQueue: DatabaseQueue
+        var mode: OpenMode
+        var snapshotDirectory: URL?
+    }
+
+    /// Guards `state` and `rebuildInProgress`. The store is `Sendable` and
+    /// reused across `Task.detached` calls (see `AppState.refreshConversations`
+    /// and `AppState.generate`, which can both be querying the same store at
+    /// once), and the one-shot rebuild-via-snapshot retry mutates `state` in
+    /// place, so all reads/writes of either field are serialized through this
+    /// condition rather than relying on `let`. It also doubles as the
+    /// wait/wake mechanism for `rebuildInProgress`: a caller that finds a
+    /// rebuild already underway calls `wait()` (which atomically releases the
+    /// lock while blocked, so it can't deadlock the copying caller) instead of
+    /// starting a second, redundant multi-GB copy; the copying caller
+    /// `broadcast()`s to every waiter when it finishes, success or failure.
+    private let stateCondition = NSCondition()
+    private var state: State
+    /// True while some caller is inside `Self.makeSnapshot` for this store.
+    /// Guarded by `stateCondition`. See its doc comment.
+    private var rebuildInProgress = false
+    private let livePath: String
 
     /// Default Messages database location for the current user.
     public static var defaultPath: String {
@@ -26,25 +65,23 @@ public final class ChatDBMessageStore: MessageStore, @unchecked Sendable {
     /// - Parameters:
     ///   - path: Path to a `chat.db` file.
     ///   - forceSnapshot: Always read from a temp copy (safest for a live DB; slower).
-    ///   - snapshotOnFailure: If a live read-only open fails, retry against a temp copy.
-    public init(path: String, forceSnapshot: Bool = false, snapshotOnFailure: Bool = true) throws {
+    ///   - forceImmutable: Skip the plain live open and go straight to the immutable
+    ///     URI open. Exists mainly so tests can exercise the immutable-mode path
+    ///     deterministically without needing a real WAL-locked `chat.db`.
+    ///   - snapshotOnFailure: If the live and immutable opens both fail, retry against a temp copy.
+    public init(path: String, forceSnapshot: Bool = false, forceImmutable: Bool = false,
+                snapshotOnFailure: Bool = true) throws {
         let fm = FileManager.default
         guard fm.fileExists(atPath: path) else {
             throw MessageStoreError.databaseUnavailable(path: path)
         }
-
-        func open(_ p: String) throws -> DatabaseQueue {
-            var config = Configuration()
-            config.readonly = true
-            config.busyMode = .timeout(2.0)
-            return try DatabaseQueue(path: p, configuration: config)
-        }
+        self.livePath = path
 
         if forceSnapshot {
             let dir = try Self.makeSnapshot(of: path)
-            self.snapshotDirectory = dir
             do {
-                self.dbQueue = try open(dir.appendingPathComponent("chat.db").path)
+                let queue = try Self.openReadOnly(dir.appendingPathComponent("chat.db").path)
+                self.state = State(dbQueue: queue, mode: .snapshot, snapshotDirectory: dir)
             } catch {
                 try? fm.removeItem(at: dir)
                 throw MessageStoreError.underlying(error)
@@ -52,22 +89,36 @@ public final class ChatDBMessageStore: MessageStore, @unchecked Sendable {
             return
         }
 
+        // (1) Plain read-only open of the live path — skipped when `forceImmutable`.
+        var liveOpenError: Error?
+        if !forceImmutable {
+            do {
+                let queue = try Self.openReadOnly(path)
+                self.state = State(dbQueue: queue, mode: .live, snapshotDirectory: nil)
+                return
+            } catch {
+                liveOpenError = error
+            }
+        }
+
+        // (2) Immutable URI open of the same live path (see type-level doc comment).
         do {
-            self.dbQueue = try open(path)
-            self.snapshotDirectory = nil
-        } catch {
+            let queue = try Self.openImmutableURI(path)
+            self.state = State(dbQueue: queue, mode: .immutable, snapshotDirectory: nil)
+            return
+        } catch let immutableOpenError {
+            // (3) Snapshot copy fallback.
             guard snapshotOnFailure else {
                 if !fm.isReadableFile(atPath: path) {
                     throw MessageStoreError.accessDenied(path: path)
                 }
-                throw MessageStoreError.underlying(error)
+                throw MessageStoreError.underlying(liveOpenError ?? immutableOpenError)
             }
-            // Retry against a snapshot copy.
             do {
                 let dir = try Self.makeSnapshot(of: path)
                 do {
-                    self.dbQueue = try open(dir.appendingPathComponent("chat.db").path)
-                    self.snapshotDirectory = dir
+                    let queue = try Self.openReadOnly(dir.appendingPathComponent("chat.db").path)
+                    self.state = State(dbQueue: queue, mode: .snapshot, snapshotDirectory: dir)
                 } catch {
                     // init is throwing, so deinit won't run — clean up the temp copy here.
                     try? fm.removeItem(at: dir)
@@ -83,8 +134,130 @@ public final class ChatDBMessageStore: MessageStore, @unchecked Sendable {
     }
 
     deinit {
-        if let snapshotDirectory {
-            try? FileManager.default.removeItem(at: snapshotDirectory)
+        if let dir = state.snapshotDirectory {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    private static func openReadOnly(_ path: String) throws -> DatabaseQueue {
+        var config = Configuration()
+        config.readonly = true
+        config.busyMode = .timeout(2.0)
+        return try DatabaseQueue(path: path, configuration: config)
+    }
+
+    /// `immutable=1` tells SQLite the file (and its `-wal`/`-shm` siblings) won't
+    /// change for the life of the connection, which skips the locking protocol
+    /// entirely — the mechanism that lets this read a live, WAL-mode `chat.db`
+    /// without copying it. Because locking is skipped, a concurrent writer can
+    /// still make a mid-query read fail (see `runQuery`'s rebuild-once retry).
+    private static func openImmutableURI(_ path: String) throws -> DatabaseQueue {
+        let uri = "file:\(Self.percentEscapedForURI(path))?mode=ro&immutable=1"
+        var config = Configuration()
+        config.readonly = true
+        return try DatabaseQueue(path: uri, configuration: config)
+    }
+
+    /// Percent-escapes the characters SQLite's URI filename parser treats as
+    /// syntax (`%`, `?`, `#`, `&`, `=`) so real-world paths — e.g. a sandboxed
+    /// container directory a user renamed to include a `#` — survive being
+    /// embedded in a `file:` URI unchanged instead of getting truncated at the
+    /// first `#`/`?` or misparsed at a stray `&`/`=`. `%` is escaped first so
+    /// it can't double-escape the output of the other substitutions.
+    private static func percentEscapedForURI(_ path: String) -> String {
+        var escaped = path.replacingOccurrences(of: "%", with: "%25")
+        for (character, encoded) in [("?", "%3F"), ("#", "%23"), ("&", "%26"), ("=", "%3D")] {
+            escaped = escaped.replacingOccurrences(of: character, with: encoded)
+        }
+        return escaped
+    }
+
+    /// Copies the live path into a fresh temp-dir snapshot and, if that succeeds,
+    /// atomically swaps it in as the store's connection — but only if the store is
+    /// still in `.immutable` mode. Concurrent callers that all hit a failing query
+    /// funnel through a single in-flight copy: the first one to arrive sets
+    /// `rebuildInProgress` and actually pays for `Self.makeSnapshot`; any others
+    /// that arrive while that's in flight `wait()` on `stateCondition` instead of
+    /// starting their own redundant multi-GB copy, then re-check state once woken.
+    ///
+    /// This is a *bounded-per-call* one-shot, not an unconditional one: once a
+    /// rebuild succeeds, `mode` becomes `.snapshot` and this becomes a no-op for
+    /// the rest of the store's lifetime. But if `Self.makeSnapshot` itself keeps
+    /// failing (e.g. the disk is full), `mode` stays `.immutable`, so a later
+    /// failing query will retry the rebuild again — that's intentional degraded
+    /// behavior (keep trying to recover) rather than a broken invariant.
+    private func rebuildViaSnapshotOnce() throws {
+        stateCondition.lock()
+        while true {
+            guard state.mode == .immutable else {
+                // Already rebuilt (by us in a prior loop iteration or by
+                // another caller) — nothing left to do.
+                stateCondition.unlock()
+                return
+            }
+            if !rebuildInProgress {
+                rebuildInProgress = true
+                break
+            }
+            // Someone else is already copying. `wait()` atomically releases
+            // the lock while blocked, so the copying caller can still acquire
+            // it to publish the result — no deadlock — and re-check the loop
+            // condition on wake rather than assuming success.
+            stateCondition.wait()
+        }
+        stateCondition.unlock()
+
+        do {
+            let dir = try Self.makeSnapshot(of: livePath)
+            do {
+                let queue = try Self.openReadOnly(dir.appendingPathComponent("chat.db").path)
+                stateCondition.lock()
+                state = State(dbQueue: queue, mode: .snapshot, snapshotDirectory: dir)
+                rebuildInProgress = false
+                stateCondition.broadcast()
+                stateCondition.unlock()
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                throw error
+            }
+        } catch {
+            stateCondition.lock()
+            rebuildInProgress = false
+            stateCondition.broadcast()
+            stateCondition.unlock()
+            throw error
+        }
+    }
+
+    private func currentState() -> State {
+        stateCondition.lock()
+        defer { stateCondition.unlock() }
+        return state
+    }
+
+    /// Runs `body` against the current connection. If the store is in immutable
+    /// mode (no locking) and `body` fails with a database-level error — the
+    /// expected symptom of a concurrent writer mutating the file mid-read — the
+    /// store rebuilds itself once via the snapshot path and retries `body`
+    /// exactly once more against the fresh connection.
+    private func runQuery<T>(_ body: (Database) throws -> T) throws -> T {
+        let snapshot = currentState()
+        do {
+            return try snapshot.dbQueue.read(body)
+        } catch let error as DatabaseError where snapshot.mode == .immutable {
+            Diagnostics.log("chatdb: immutable-mode query failed (\(error)); rebuilding via snapshot and retrying once")
+            do {
+                try rebuildViaSnapshotOnce()
+            } catch {
+                throw MessageStoreError.underlying(error)
+            }
+            do {
+                return try currentState().dbQueue.read(body)
+            } catch {
+                throw MessageStoreError.underlying(error)
+            }
+        } catch {
+            throw MessageStoreError.underlying(error)
         }
     }
 
@@ -110,51 +283,39 @@ public final class ChatDBMessageStore: MessageStore, @unchecked Sendable {
 
     public func recentConversations(limit: Int) throws -> [Conversation] {
         let limit = max(0, limit)   // SQLite treats a negative LIMIT as unbounded
-        do {
-            return try dbQueue.read { db in
-                let rows = try Row.fetchAll(db, sql: Self.recentConversationsSQL, arguments: ["limit": limit])
-                var seen = Set<Int64>()
-                var conversations: [Conversation] = []
-                for row in rows {
-                    let chatID: Int64 = row["chatId"] ?? -1
-                    guard chatID >= 0, !seen.contains(chatID) else { continue }
-                    seen.insert(chatID)
-                    let participants = try self.participants(forChat: chatID, db: db)
-                    conversations.append(self.makeConversation(from: row, participants: participants))
-                }
-                return conversations
+        return try runQuery { db in
+            let rows = try Row.fetchAll(db, sql: Self.recentConversationsSQL, arguments: ["limit": limit])
+            var seen = Set<Int64>()
+            var conversations: [Conversation] = []
+            for row in rows {
+                let chatID: Int64 = row["chatId"] ?? -1
+                guard chatID >= 0, !seen.contains(chatID) else { continue }
+                seen.insert(chatID)
+                let participants = try self.participants(forChat: chatID, db: db)
+                conversations.append(self.makeConversation(from: row, participants: participants))
             }
-        } catch {
-            throw MessageStoreError.underlying(error)
+            return conversations
         }
     }
 
     public func conversation(id: Int64) throws -> Conversation? {
-        do {
-            return try dbQueue.read { db in
-                guard let row = try Row.fetchOne(db, sql: Self.singleConversationSQL, arguments: ["chatId": id]) else {
-                    return nil
-                }
-                let participants = try self.participants(forChat: id, db: db)
-                return self.makeConversation(from: row, participants: participants)
+        try runQuery { db in
+            guard let row = try Row.fetchOne(db, sql: Self.singleConversationSQL, arguments: ["chatId": id]) else {
+                return nil
             }
-        } catch {
-            throw MessageStoreError.underlying(error)
+            let participants = try self.participants(forChat: id, db: db)
+            return self.makeConversation(from: row, participants: participants)
         }
     }
 
     public func messages(inChat chatID: Int64, limit: Int) throws -> [ChatMessage] {
         let limit = max(0, limit)   // SQLite treats a negative LIMIT as unbounded
-        do {
-            return try dbQueue.read { db in
-                let rows = try Row.fetchAll(db, sql: Self.messagesSQL,
-                                            arguments: ["chatId": chatID, "limit": limit])
-                let messages = rows.map { self.makeMessage(from: $0) }
-                // Query is newest-first (so LIMIT keeps the latest N); return chronological.
-                return messages.reversed()
-            }
-        } catch {
-            throw MessageStoreError.underlying(error)
+        return try runQuery { db in
+            let rows = try Row.fetchAll(db, sql: Self.messagesSQL,
+                                        arguments: ["chatId": chatID, "limit": limit])
+            let messages = rows.map { self.makeMessage(from: $0) }
+            // Query is newest-first (so LIMIT keeps the latest N); return chronological.
+            return messages.reversed()
         }
     }
 
