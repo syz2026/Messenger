@@ -227,7 +227,7 @@ background — iOS kills apps for that).
 ## 7. Testing
 
 XCTest isn't available with the Command Line Tools, so the suite is an
-executable harness: **`swift run ReplyLocalTests` — 586 checks, 0 failures**
+executable harness: **`swift run ReplyLocalTests` — 591 checks, 0 failures**
 (run on this machine; the FM checks execute live when Apple Intelligence is
 available).
 

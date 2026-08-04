@@ -45,6 +45,8 @@ final class AppState: ObservableObject {
     @Published var isGenerating = false
     @Published var generationError: String?
     @Published var statusMessage: String?
+    /// True after Insert when Accessibility is required for direct insertion.
+    @Published private(set) var accessibilityPermissionRequired = false
     /// True for the full duration of `deleteAllLocalData()`, from the moment
     /// it's invoked until every barrier (cancel download, drain generation,
     /// unload, remove files, reset settings) has completed. Lets the Privacy
@@ -401,7 +403,28 @@ final class AppState: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let result = await self.handoff.insert(draft.text, for: conversation)
+            self.accessibilityPermissionRequired = result.requiresAccessibilityPermission
+            if case .accessibilityPermissionRequired = result {
+                self.permissions.promptAccessibilityIfNeeded()
+            }
             self.statusMessage = Self.describe(result)
+        }
+    }
+
+    /// Triggers the system Accessibility prompt and opens the Accessibility pane in System Settings.
+    func openAccessibilitySettings() {
+        permissions.promptAccessibilityIfNeeded()
+        if let url = URL(string: Permission.accessibility.settingsURLString) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Clears the accessibility-permission banner once the user has granted Accessibility.
+    func refreshAccessibilityPermission() {
+        guard permissions.accessibilityStatus() == .granted else { return }
+        accessibilityPermissionRequired = false
+        if statusMessage == Self.describe(.accessibilityPermissionRequired) {
+            statusMessage = nil
         }
     }
 
@@ -411,6 +434,8 @@ final class AppState: ObservableObject {
             return "Inserted into Messages — review it, then press Return to send."
         case .copiedToClipboard:
             return "Copied to clipboard — paste into Messages with ⌘V."
+        case .accessibilityPermissionRequired:
+            return "Copied to clipboard. Enable Accessibility to insert directly into Messages."
         case .blockedRecipientMismatch(let expected, let found):
             return "Blocked for safety: Messages is showing “\(found)”, not “\(expected)”. Open the right conversation and try again."
         case .failed(let message):

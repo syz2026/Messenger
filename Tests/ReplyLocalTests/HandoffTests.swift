@@ -47,4 +47,18 @@ func runHandoffTests() {
         let manual = ManualContext.fromPasted("hi", senderName: "Them").conversation
         T.eq(guardian.evaluate(conversation: manual, frontmostTitle: "Anything"), .indeterminate)
     }
+
+    T.group("handoff result: accessibilityPermissionRequired requires permission") {
+        T.eq(HandoffResult.accessibilityPermissionRequired.requiresAccessibilityPermission, true)
+    }
+
+    T.group("handoff result: requiresAccessibilityPermission is false for other cases") {
+        T.eq(HandoffResult.inserted.requiresAccessibilityPermission, false)
+        T.eq(HandoffResult.copiedToClipboard.requiresAccessibilityPermission, false)
+        T.eq(
+            HandoffResult.blockedRecipientMismatch(expected: "Alice", found: "Bob").requiresAccessibilityPermission,
+            false
+        )
+        T.eq(HandoffResult.failed("Messages isn’t running.").requiresAccessibilityPermission, false)
+    }
 }

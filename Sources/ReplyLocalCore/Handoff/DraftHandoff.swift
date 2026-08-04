@@ -4,12 +4,24 @@ import Foundation
 public enum HandoffResult: Sendable, Equatable {
     /// Text was placed into the Messages compose field (unsent).
     case inserted
-    /// Accessibility was unavailable; the draft was copied to the clipboard instead.
+    /// Synthesized/direct insertion failed; the draft remains on the clipboard.
     case copiedToClipboard
+    /// The draft was copied to the clipboard; direct insertion requires Accessibility permission.
+    case accessibilityPermissionRequired
     /// The recipient safety guard blocked the action (FR-15).
     case blockedRecipientMismatch(expected: String, found: String)
     /// Could not complete (e.g. Messages not running).
     case failed(String)
+
+    /// Whether the user must grant Accessibility before direct insertion can succeed.
+    public var requiresAccessibilityPermission: Bool {
+        switch self {
+        case .accessibilityPermissionRequired:
+            return true
+        case .inserted, .copiedToClipboard, .blockedRecipientMismatch, .failed:
+            return false
+        }
+    }
 }
 
 /// Places a chosen draft into Messages without sending it (FR-13). Abstracted so

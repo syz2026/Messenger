@@ -19,7 +19,8 @@ struct AccessibilityInserter: DraftHandoff {
     func insert(_ text: String, for conversation: Conversation) async -> HandoffResult {
         guard permissions.accessibilityStatus() == .granted else {
             Diagnostics.log("insert: accessibility not granted -> clipboard")
-            return await fallback.insert(text, for: conversation)
+            _ = await fallback.insert(text, for: conversation)
+            return .accessibilityPermissionRequired
         }
 
         let pid: pid_t? = await MainActor.run {

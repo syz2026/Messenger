@@ -82,7 +82,10 @@ open dist/ReplyLocal.app
 
 Grant **Full Disk Access** (read conversations; else paste manually) and
 **Accessibility** (insert into the compose field; else clipboard fallback) in
-System Settings when onboarding deep-links you there.
+System Settings when onboarding deep-links you there. Rebuilding with
+`Scripts/bundle.sh` ad-hoc signs a new binary identity — if Insert stops working
+after a rebuild, remove and re-add `/Applications/ReplyLocal.app` under
+**Privacy & Security → Accessibility**.
 
 > **Memory:** on an 8 GB Mac the app recommends (and defaults to) the ~1 GB
 > Compact tier — Gemma 3 1B QAT 4-bit. The Gemma 4 tiers need 12 GB+ of unified
@@ -139,7 +142,7 @@ ios/
                              # screenshot review, streamed multi-draft UI, onboarding, settings
   ReplyLocalShare/           # Share extension (short inline URL or tokenized clipboard intent)
   Shared/                    # Token-bound share handoff + opportunistic App Group inbox
-Tests/ReplyLocalTests/       # Executable test runner (586 checks) + fixtures
+Tests/ReplyLocalTests/       # Executable test runner (591 checks) + fixtures
 Scripts/bundle.sh            # Assemble + sign the macOS .app
 project.yml                  # xcodegen spec for ReplyLocalIOS.xcodeproj
 Resources/                   # macOS Info.plist, entitlements (App Sandbox off)
@@ -153,7 +156,18 @@ the app.
 
 All drafting runs locally. The Messages database is opened **read-only** and
 never modified. An automated test (NFR-2) asserts that a full generation pass
-makes zero network requests. Screenshots are OCR'd on-device and the user
+makes zero network requests — it traps every `URLProtocol` request, proves the
+trap works with a positive control, then drives the pipeline end to end on the
+mock generator (the engine-agnostic path; the MLX and Foundation Models engines
+are not exercised by that test).
+
+The only outbound requests ReplyLocal itself ever makes are model-weight
+downloads from `huggingface.co` (`ModelDownloader`), and they only happen when
+you install a tier. Note for anyone auditing the built binary: MLX builds link
+`swift-huggingface`, whose `InferenceProviders/InferenceClient` embeds the
+string `https://router.huggingface.co` — that is HF's *hosted* inference
+endpoint, and it shows up in `strings` output. ReplyLocal never references
+`InferenceClient`; it is unreachable dependency code, not a code path. Screenshots are OCR'd on-device and the user
 reviews exactly what was read before anything reaches the model. Local data
 (models, style examples, drafts, settings) can be removed in one action from
 **Settings → Privacy** on macOS; the iOS app stores no message content at all.

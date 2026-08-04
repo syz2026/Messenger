@@ -16,8 +16,12 @@ struct DraftingPaneView: View {
                 if !state.usingRealModel { demoNote }
                 if let hint = state.missingModelHint { banner(hint, icon: "arrow.down.circle.fill", tint: .blue) }
                 if let error = state.generationError { banner(error, icon: "exclamationmark.triangle.fill", tint: .orange) }
+                if state.accessibilityPermissionRequired { accessibilityBanner }
                 draftsSection
-                if let status = state.statusMessage { banner(status, icon: "info.circle.fill", tint: .blue) }
+                if let status = state.statusMessage,
+                   !(state.accessibilityPermissionRequired && status == AppState.describe(.accessibilityPermissionRequired)) {
+                    banner(status, icon: "info.circle.fill", tint: .blue)
+                }
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -110,6 +114,27 @@ struct DraftingPaneView: View {
               systemImage: "wrench.and.screwdriver")
             .font(.caption)
             .foregroundStyle(.tertiary)
+    }
+
+    private var accessibilityBanner: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label {
+                Text("ReplyLocal copied your draft to the clipboard. Grant Accessibility so Insert can paste directly into Messages.")
+            } icon: {
+                Image(systemName: "accessibility")
+            }
+            .font(.callout)
+            .foregroundStyle(.orange)
+
+            Button("Enable Accessibility") {
+                state.openAccessibilitySettings()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func banner(_ text: String, icon: String, tint: Color) -> some View {

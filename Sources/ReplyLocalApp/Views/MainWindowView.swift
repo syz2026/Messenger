@@ -14,10 +14,12 @@ struct MainWindowView: View {
         }
         .onAppear {
             state.refresh()
+            state.refreshAccessibilityPermission()
             state.installHotkeyIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             state.refresh()
+            state.refreshAccessibilityPermission()
             state.installHotkeyIfNeeded()
         }
     }
