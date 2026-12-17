@@ -1,7 +1,9 @@
 import SwiftUI
 import ReplyLocalCore
 
+#if !QWEN_ENABLED
 @main
+#endif
 struct ReplyLocalApp: App {
     @StateObject private var state: AppState
 

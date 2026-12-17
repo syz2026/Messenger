@@ -5,12 +5,27 @@ ReplyLocal turns an incoming message into 2-4 tone-controllable reply drafts,
 generated **entirely on your device** — no accounts, no telemetry, no cloud
 inference, and no auto-send path anywhere in the binaries.
 
-One repository, one shared core, two apps:
+## ReplyLocal Qwen 0.2.0 for Mac
 
-- **macOS app** — reads your conversations from the local Messages database
-  (read-only), drafts replies with a memory-tiered Gemma model via Apple's MLX,
-  and inserts the chosen draft into the Messages compose field for you to review
-  and send. Manual, in-app, and global-hotkey (⌘⇧R) triggers.
+The Qwen build uses Qwen3.5-0.8B with a native llama.cpp and Metal backend.
+It can draft offline, follow a private direction, and discard stale replies
+when you switch conversations. Settings shows which training run is installed.
+
+- **Build with an existing export** using `Scripts/bundle-qwen.sh /path/to/release`.
+  The script checks the model, signs the app and runs two synthetic conversations
+  before replacing the previous build in `dist/`.
+- **Train a model** using the [FarmShare guide](Training/README.md).
+  Qwen4-35B-A3B creates and reviews synthetic replies. The student trains until
+  validation loss plateaus or it reaches the epoch limit. Only the selected
+  checkpoint is exported. No private messages or model weights are stored in Git.
+- **Try the interface without weights** using the default Swift build below.
+  The Qwen bundle has a separate app identity. Existing installations keep their settings.
+
+### Other builds
+
+- **macOS** also supports memory-tiered Gemma models through MLX. Both native
+  Mac builds support manual drafting, optional read-only Messages access and
+  a global shortcut (⌘⇧R). You always control sending.
 - **iOS app** — iOS sandboxing forbids reading `chat.db`, so input arrives by
   **paste/typing**, the **share sheet**, or a **conversation screenshot** (read
   on-device with Apple Vision OCR, then confirmed/edited by you). Drafts stream
@@ -30,6 +45,7 @@ One repository, one shared core, two apps:
 
 | Platform | Engine | Model | Notes |
 |---|---|---|---|
+| macOS | llama.cpp and Metal | Qwen3.5-0.8B | Bundled Q8_0 text model trained on synthetic replies. Build from a verified export. |
 | macOS | MLX (opt-in build) | Gemma, memory-tiered | `compact` Gemma 3 1B QAT 4-bit (~1 GB, default on 8 GB Macs) · `efficient` Gemma 4 E2B 4-bit (~3.6 GB, 12 GB+) · `balanced` Gemma 4 E4B 4-bit (~6.9 GB, 16 GB+). `MemoryAdvisor` picks the largest tier that fits. |
 | macOS / iOS | Apple Foundation Models | system on-device model | Where Apple Intelligence is available: no weights to download, app memory stays UI-sized. |
 | iOS (no Apple Intelligence) | MLX in-process | Gemma 3 1B QAT 4-bit | Jetsam-aware preflight, Metal-3 GPU gate, freed on backgrounding/idle. All requested drafts are generated in **one sentinel-separated pass** (fast). |
@@ -44,7 +60,7 @@ jitter and variation hints.
 
 - **macOS app:** Apple Silicon Mac, macOS 14+ (validated on macOS 26). The
   default (mock-generator) build and the test suite need only the **Swift
-  Command Line Tools**. Real MLX inference needs full **Xcode** + the Metal
+  Command Line Tools**. Packaging Qwen also needs Python 3.10+ and a trained export. Real MLX inference needs full **Xcode** + the Metal
   toolchain.
 - **iOS app:** Xcode + [XcodeGen](https://github.com/yonas/XcodeGen)
   (`brew install xcodegen`), iOS 26 device. Signs on a **free personal team**
@@ -134,6 +150,7 @@ Sources/
     Permissions/             # PermissionsManager (FDA/Accessibility status, settings deep links)
   ReplyLocalInference/       # MLXReplyGenerator (single- and multi-draft strategies;
                              # macOS builds it with REPLYLOCAL_ENABLE_MLX=1, iOS compiles it directly)
+  ReplyLocalQwen/            # In-process GGUF decoding, cancellation and reply checks
   ReplyLocalFM/              # FoundationModelReplyGenerator (Apple system model, iOS 26/macOS 26)
   ReplyLocalApp/             # macOS SwiftUI app: AppState, windows, menu bar, onboarding,
                              # settings, AX/clipboard inserters, global hotkey
@@ -143,6 +160,8 @@ ios/
   ReplyLocalShare/           # Share extension (short inline URL or tokenized clipboard intent)
   Shared/                    # Token-bound share handoff + opportunistic App Group inbox
 Tests/ReplyLocalTests/       # Executable test runner (591 checks) + fixtures
+Training/                    # Synthetic distillation, validation, Slurm jobs and export
+Scripts/bundle-qwen.sh       # Verify, sign and exercise the local Qwen app
 Scripts/bundle.sh            # Assemble + sign the macOS .app
 project.yml                  # xcodegen spec for ReplyLocalIOS.xcodeproj
 Resources/                   # macOS Info.plist, entitlements (App Sandbox off)
@@ -170,7 +189,7 @@ endpoint, and it shows up in `strings` output. ReplyLocal never references
 `InferenceClient`; it is unreachable dependency code, not a code path. Screenshots are OCR'd on-device and the user
 reviews exactly what was read before anything reaches the model. Local data
 (models, style examples, drafts, settings) can be removed in one action from
-**Settings → Privacy** on macOS; the iOS app stores no message content at all.
+**Settings → Privacy** on macOS. The bundled Qwen model stays in the app until you remove the app itself.
 
 ## What's covered (MVP) vs. deferred (v1.0)
 
@@ -188,7 +207,7 @@ Developer ID release.
 
 ## License / model use
 
-Gemma is provided by Google under the **Apache License 2.0** and use is subject
-to the **Gemma Prohibited Use Policy**. Weights are downloaded from Hugging Face
-at runtime and never bundled or redistributed. ReplyLocal augments Apple
-Messages and never edits or deletes your message history.
+The Qwen package includes the student model license and the llama.cpp and GRDB
+notices. See the [training guide](Training/README.md) for the model sources and
+versions. Gemma builds download weights separately under the terms of the
+selected model. ReplyLocal never edits or deletes your message history.

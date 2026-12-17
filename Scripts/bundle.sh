@@ -12,6 +12,10 @@
 #
 set -euo pipefail
 
+if [[ "${REPLYLOCAL_QWEN:-0}" == 1 ]]; then
+  exec bash "$(dirname "$0")/bundle-qwen.sh" "$@"
+fi
+
 CONFIG="${CONFIG:-debug}"
 APP_NAME="ReplyLocal"
 EXECUTABLE="ReplyLocalApp"

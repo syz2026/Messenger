@@ -4,6 +4,8 @@ import AppKit
 import ReplyLocalCore
 #if MLX_ENABLED
 import ReplyLocalInference
+#elseif QWEN_ENABLED
+import ReplyLocalQwen
 #endif
 
 /// Central app state wiring the ingestion, generation, and hand-off services
@@ -28,14 +30,22 @@ final class AppState: ObservableObject {
 
     // Conversations
     @Published var conversations: [Conversation] = []
-    @Published var selectedConversationID: Int64?
+    @Published var selectedConversationID: Int64? {
+        didSet { if oldValue != selectedConversationID { contextDidChange() } }
+    }
     /// True while the (off-main-thread) chat.db read is in flight, so the UI can
     /// show a spinner instead of appearing frozen.
     @Published var isLoadingConversations = false
 
     // Manual fallback (FR-7)
-    @Published var usingManualInput = false
-    @Published var manualInputText = ""
+    @Published var usingManualInput = false {
+        didSet { if oldValue != usingManualInput { contextDidChange() } }
+    }
+    @Published var manualInputText = "" {
+        didSet { if oldValue != manualInputText { contextDidChange() } }
+    }
+    // Intentionally in-memory only. Do not persist guidance with style preferences.
+    @Published var replyIntent = ""
 
     // Drafting
     @Published var tone: Tone { didSet { UserDefaults.standard.set(tone.rawValue, forKey: Keys.tone) } }
@@ -79,8 +89,8 @@ final class AppState: ObservableObject {
         static let onboarded = "didCompleteOnboarding"
     }
 
-    init() {
-        let defaults = UserDefaults.standard
+    init(checkingModel: Bool = false) {
+        let defaults = checkingModel ? UserDefaults(suiteName: UUID().uuidString)! : UserDefaults.standard
         self.tone = defaults.string(forKey: Keys.tone).flatMap(Tone.init(rawValue:)) ?? .warm
         let depth = defaults.integer(forKey: Keys.contextDepth)
         self.contextDepth = depth == 0 ? 20 : depth
@@ -93,6 +103,8 @@ final class AppState: ObservableObject {
         #if MLX_ENABLED
         self.generator = MLXReplyGenerator(tier: modelManager.selectedTier)
         self.generatorTier = modelManager.selectedTier
+        #elseif QWEN_ENABLED
+        self.generator = QwenGenerator()
         #else
         self.generator = MockReplyGenerator()
         #endif
@@ -125,9 +137,9 @@ final class AppState: ObservableObject {
         return generator
     }
 
-    /// True when real on-device Gemma inference is compiled in (full Xcode build).
+    /// True for a build with local inference.
     var usingRealModel: Bool {
-        #if MLX_ENABLED
+        #if MLX_ENABLED || QWEN_ENABLED
         true
         #else
         false
@@ -136,12 +148,20 @@ final class AppState: ObservableObject {
 
     /// Guard for generation when the selected real model tier is missing.
     var isGenerateBlockedByMissingModel: Bool {
+        #if QWEN_ENABLED
+        QwenModelInfo.bundled == nil || Bundle.main.url(forResource: "ReplyLocal-Qwen", withExtension: "gguf") == nil
+        #else
         usingRealModel && !modelManager.isInstalled(modelManager.selectedTier)
+        #endif
     }
 
     var missingModelHint: String? {
         guard isGenerateBlockedByMissingModel else { return nil }
+        #if QWEN_ENABLED
+        return "The Qwen model or its training report is missing or incompatible. Rebuild with a verified export."
+        #else
         return "Download the \(modelManager.selectedTier.displayName) model in Settings before generating."
+        #endif
     }
 
     // MARK: - Conversations
@@ -238,6 +258,25 @@ final class AppState: ObservableObject {
         return mods
     }
 
+    #if QWEN_ENABLED
+    func waitForDrafts() async { await generateTask?.value }
+    #endif
+
+    func stopGenerating() {
+        generateTask?.cancel()
+        isGenerating = false
+        autoInsertAfterGenerate = false
+        scheduleIdleUnload()
+    }
+
+    private func contextDidChange() {
+        if isGenerating { stopGenerating() }
+        replyIntent = ""
+        drafts = []
+        generationError = nil
+        statusMessage = nil
+    }
+
     func generate() {
         Diagnostics.log("generate: entered manual=\(usingManualInput) sel=\(selectedConversationID?.description ?? "nil") loading=\(isLoadingConversations)")
 
@@ -256,8 +295,7 @@ final class AppState: ObservableObject {
         let language = translateLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
         let nonce = regenerationNonce
         let autoInsert = autoInsertAfterGenerate
-        let selectedTier = modelManager.selectedTier
-        let selectedTierInstalled = modelManager.isInstalled(selectedTier)
+        let intent = replyIntent.trimmingCharacters(in: .whitespacesAndNewlines)
         autoInsertAfterGenerate = false
 
         guard !isDeletingLocalData else {
@@ -265,9 +303,14 @@ final class AppState: ObservableObject {
             Diagnostics.log("generate: blocked deleteAllLocalData in progress")
             return
         }
-        if usingRealModel && !selectedTierInstalled {
-            generationError = "Download the \(selectedTier.displayName) model in Settings before generating."
-            Diagnostics.log("generate: blocked tier not installed \(selectedTier.rawValue)")
+        #if QWEN_ENABLED
+        guard intent.utf8.count <= 240 else {
+            generationError = "Please shorten your direction so the model can use all of it."
+            return
+        }
+        #endif
+        if let hint = missingModelHint {
+            generationError = hint
             return
         }
 
@@ -289,21 +332,9 @@ final class AppState: ObservableObject {
             // just-cancelled one was still draining/unloading, transiently
             // double-loading models (Task 10-style race).
             _ = await previousTask?.value
-            guard !Task.isCancelled else {
-                self.isGenerating = false
-                return
-            }
+            guard !Task.isCancelled else { return }
             let gen = await self.currentGenerator()
-            guard !Task.isCancelled else {
-                self.isGenerating = false
-                return
-            }
-            // The drained previous task's own completion handler (its
-            // `catch is CancellationError` below) may have reset this to
-            // false while we were waiting on it; restore it now that this
-            // run is actually proceeding, so the UI doesn't show "idle" for
-            // a generation that's really in flight.
-            self.isGenerating = true
+            guard !Task.isCancelled else { return }
 
             // Off-main context read (DB query for a selected conversation; cheap for manual).
             let context: ConversationContext? = await Task.detached(priority: .userInitiated) { () -> ConversationContext? in
@@ -319,6 +350,7 @@ final class AppState: ObservableObject {
                 return ctx
             }.value
 
+            guard !Task.isCancelled else { return }
             guard let context else {
                 self.isGenerating = false
                 self.generationError = manual ? "Paste a message to draft a reply." : "Select a conversation first."
@@ -333,13 +365,15 @@ final class AppState: ObservableObject {
                 count: count,
                 styleExamples: styles,
                 targetLanguage: language.isEmpty ? nil : language,
-                regenerationNonce: nonce
+                regenerationNonce: nonce,
+                intent: intent
             )
-            Diagnostics.log("generate start: tier=\(self.modelManager.selectedTier.rawValue) manual=\(manual) real=\(self.usingRealModel) turns=\(context.turns.count)")
+            Diagnostics.log("generate start: manual=\(manual) real=\(self.usingRealModel) turns=\(context.turns.count)")
 
             var working: [Int: Draft] = [:]
             do {
                 for try await event in gen.generate(request) {
+                    guard !Task.isCancelled else { return }
                     switch event {
                     case .draftStarted(let index, let draftTone):
                         working[index] = Draft(text: "", tone: draftTone)
@@ -354,6 +388,8 @@ final class AppState: ObservableObject {
                     }
                     self.drafts = working.keys.sorted().compactMap { working[$0] }
                 }
+                // Cancellation can terminate a stream without throwing. Never insert a stale result.
+                guard !Task.isCancelled else { return }
                 // A reconciled-empty phantom draft (e.g. a speculatively-started
                 // index the final parse later deduped away) must never linger
                 // as an empty card — trim it only now that streaming is done.
@@ -364,9 +400,8 @@ final class AppState: ObservableObject {
                     self.insert(top)
                 }
                 self.scheduleIdleUnload()
-            } catch is CancellationError {
-                self.isGenerating = false
             } catch {
+                guard !Task.isCancelled else { return }
                 self.generationError = error.localizedDescription
                 self.isGenerating = false
                 Diagnostics.log("generate error: \(error.localizedDescription)")
@@ -554,7 +589,7 @@ final class AppState: ObservableObject {
     /// removed until every barrier ahead of it has fully drained: the active
     /// download is cancelled and awaited, the active generation is awaited,
     /// and the generator's model is unloaded — only then do we unlink model
-    /// directories and the HF cache, so we never delete weights a load or
+    /// directories owned by this app, so we never delete weights a load or
     /// generation is still reading.
     func deleteAllLocalData() {
         guard !isDeletingLocalData else { return }
@@ -578,13 +613,11 @@ final class AppState: ObservableObject {
             _ = await pendingGeneration?.value
             await oldGenerator.unload()
 
+            // A model in the signed app bundle and unrelated Hugging Face caches
+            // are outside this app’s per-user data.
+            #if !QWEN_ENABLED
             for tier in ModelTier.allCases { self.modelManager.remove(tier) }
-            // Also remove the Hugging Face hub cache where MLX downloads the
-            // weights, so a wipe truly removes the model from disk (NFR-4).
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            for sub in [".cache/huggingface", "Documents/huggingface", "Library/Caches/huggingface"] {
-                try? FileManager.default.removeItem(at: home.appendingPathComponent(sub))
-            }
+            #endif
             self.modelManager.resetAfterDeletingAllData()
 
             self.tone = .warm
@@ -593,6 +626,7 @@ final class AppState: ObservableObject {
             self.styleExamples = []
             self.drafts = []
             self.manualInputText = ""
+            self.replyIntent = ""
             self.activeModifiers = []
             self.translateLanguage = ""
             self.generationError = nil

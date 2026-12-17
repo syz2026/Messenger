@@ -37,7 +37,7 @@ struct OnboardingView: View {
                 .font(.title3)
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 10) {
-                bullet("cpu", "On-device inference with Gemma — no cloud, no subscription.")
+                bullet("cpu", "Write replies offline with no subscription.")
                 bullet("bubble.left.and.text.bubble.right", "Reads your conversations read-only and drafts contextual replies.")
                 bullet("hand.raised", "You always review and decide what to send. Nothing is sent automatically.")
             }

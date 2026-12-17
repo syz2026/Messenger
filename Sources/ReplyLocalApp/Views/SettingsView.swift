@@ -72,7 +72,7 @@ private struct PrivacySettings: View {
                     .foregroundStyle(.secondary)
             }
             Section("Local data") {
-                Text("Models, style examples, drafts, and settings are stored only on this Mac and excluded from cloud backup.")
+                Text("Style examples and preferences are saved locally. Drafts stay in memory until you clear them or quit.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button(role: .destructive) {
@@ -87,7 +87,11 @@ private struct PrivacySettings: View {
                     Button("Delete everything", role: .destructive) { state.deleteAllLocalData() }
                     Button("Cancel", role: .cancel) {}
                 } message: {
+                    #if QWEN_ENABLED
+                    Text("This permanently clears style examples, directions, drafts, and preferences. The model stays in the app.")
+                    #else
                     Text("This removes downloaded models, style examples, drafts, and preferences. It cannot be undone.")
+                    #endif
                 }
             }
             if let status = state.statusMessage {

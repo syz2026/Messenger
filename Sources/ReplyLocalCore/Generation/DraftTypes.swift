@@ -143,6 +143,8 @@ public struct DraftRequest: Sendable, Equatable {
     public var styleExamples: [String]
     public var targetLanguage: String?
     public var sampling: SamplingParameters
+    /// Private, per-conversation direction supplied for this generation only.
+    public var intent: String
     /// Bumped on "Regenerate" so generators can produce fresh alternatives (FR-11).
     public var regenerationNonce: Int
 
@@ -153,7 +155,8 @@ public struct DraftRequest: Sendable, Equatable {
                 styleExamples: [String] = [],
                 targetLanguage: String? = nil,
                 sampling: SamplingParameters = .gemmaDefault,
-                regenerationNonce: Int = 0) {
+                regenerationNonce: Int = 0,
+                intent: String = "") {
         self.context = context
         self.tone = tone
         self.modifiers = modifiers
@@ -162,6 +165,7 @@ public struct DraftRequest: Sendable, Equatable {
         self.targetLanguage = targetLanguage
         self.sampling = sampling
         self.regenerationNonce = regenerationNonce
+        self.intent = intent
     }
 }
 

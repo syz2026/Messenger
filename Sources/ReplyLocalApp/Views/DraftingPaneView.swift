@@ -11,6 +11,17 @@ struct DraftingPaneView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 contextSection
+                #if QWEN_ENABLED
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("What do you want to say?").font(.headline)
+                    TextField("Optional, e.g. decline and suggest Thursday", text: $state.replyIntent, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...3)
+                        .disabled(state.isGenerating)
+                    Text("Used on this Mac for this conversation. Check each draft before sending.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                #endif
                 TonePickerView(state: state)
                 actionRow
                 if !state.usingRealModel { demoNote }
@@ -72,7 +83,7 @@ struct DraftingPaneView: View {
             .keyboardShortcut("g", modifiers: .command)
             .disabled(state.isGenerating || state.isGenerateBlockedByMissingModel)
 
-            if !state.drafts.isEmpty || state.isGenerating {
+            if !state.drafts.isEmpty && !state.isGenerating {
                 Button {
                     state.regenerate()
                 } label: {
@@ -83,6 +94,7 @@ struct DraftingPaneView: View {
             }
 
             if state.isGenerating {
+                Button("Stop") { state.stopGenerating() }.keyboardShortcut(.cancelAction)
                 ProgressView().controlSize(.small)
                 Text("Generating on-device…").font(.caption).foregroundStyle(.secondary)
             }

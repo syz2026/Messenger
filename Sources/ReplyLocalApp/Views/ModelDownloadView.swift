@@ -9,6 +9,30 @@ struct ModelDownloadView: View {
     var onRemove: ((ModelTier) -> Void)?
 
     var body: some View {
+        #if QWEN_ENABLED
+        VStack(alignment: .leading, spacing: 16) {
+            Label("Qwen3.5 0.8B", systemImage: "cpu").font(.title2.weight(.semibold))
+            Text("The model is included with this app. Drafts are generated on your Mac, even offline.")
+            Label("Trained on synthetic conversations with Qwen4-35B-A3B", systemImage: "checkmark.seal")
+                .foregroundStyle(.secondary)
+            if let info = QwenModelInfo.bundled {
+                LabeledContent("Training examples", value: info.examples.formatted())
+                if let step = info.bestStep {
+                    LabeledContent("Selected checkpoint", value: "Step \(step)")
+                } else {
+                    LabeledContent("Training epochs", value: String(info.epochs))
+                }
+            } else {
+                Label("Model information unavailable", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+            Divider()
+            Text("Tell ReplyLocal what you want to say, then pick a tone. Review names, times and commitments before sending.")
+                .font(.callout)
+        }
+        .frame(maxWidth: 422, alignment: .leading)
+        .padding(24)
+        #else
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("On-device model")
@@ -35,6 +59,7 @@ struct ModelDownloadView: View {
         }
         .padding(24)
         .frame(width: 480)
+        #endif
     }
 
     private var tierBinding: Binding<ModelTier> {

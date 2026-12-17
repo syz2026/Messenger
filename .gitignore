@@ -27,3 +27,31 @@ dist/
 
 # SDD scratch (progress ledger, task briefs, review packages)
 .superpowers/
+
+# Local inference dependencies and training artifacts
+.runtime/
+__pycache__/
+*.pyc
+*.jsonl
+
+# Private Slurm outputs and training state
+Training/*.job
+Training/*.done
+Training/*.pt
+Training/scenarios.count
+Training/.submit.lock
+Training/logs/
+Training/checkpoints/
+Training/shards/
+Training/merged/
+Training/*adapter*/
+Training/release/
+Training/models/
+Training/cache/
+Training/pip-cache/
+Training/engine/
+Training/*env/
+Training/llama-src/
+Training/trained.json
+Training/SHA256TRAIN
+Training/*.tar.gz

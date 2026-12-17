@@ -24,7 +24,17 @@ var appSwiftSettings: [SwiftSetting] = []
 var extraTargets: [Target] = []
 var extraProducts: [Product] = []
 
-if enableMLX {
+let enableQwen = ProcessInfo.processInfo.environment["REPLYLOCAL_QWEN"] == "1"
+var appLinkerSettings: [LinkerSetting] = []
+if enableQwen {
+    appDependencies.append("ReplyLocalQwen")
+    appSwiftSettings.append(.define("QWEN_ENABLED"))
+    appLinkerSettings.append(.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]))
+    extraTargets += [
+        .binaryTarget(name: "llama", path: ".runtime/llama.xcframework"),
+        .target(name: "ReplyLocalQwen", dependencies: ["ReplyLocalCore", "llama"])
+    ]
+} else if enableMLX {
     packageDependencies += [
         .package(url: "https://github.com/ml-explore/mlx-swift-lm", .upToNextMajor(from: "3.31.3")),
         .package(url: "https://github.com/ml-explore/mlx-swift", from: "0.31.0"),
@@ -83,7 +93,8 @@ let package = Package(
             name: "ReplyLocalApp",
             dependencies: appDependencies,
             path: "Sources/ReplyLocalApp",
-            swiftSettings: appSwiftSettings
+            swiftSettings: appSwiftSettings,
+            linkerSettings: appLinkerSettings
         ),
         // Apple Foundation Models generator (iOS 26 / macOS 26). Compiles to an
         // empty module where the FoundationModels framework is unavailable
