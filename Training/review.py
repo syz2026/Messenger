@@ -15,11 +15,28 @@ def plausible(chat,s):
     if re.search(r'[\[\]{}]|\b(?:https?://|www\.)',s):return False
     return True
 
+ACCEPT = re.compile(
+    r"\b(?:i(?:['’]m| am) (?:free|available)|works? for me|i can (?:make it|join|come|attend)|"
+    r"i(?:['’]ll| will) be there|see you (?:then|there|at)|count me in)\b", re.I)
+ACTION = re.compile(r"\bi(?:['’]ve| have)? (?:already |just )?(sent|paid|booked|finished|submitted|received|ordered)\b", re.I)
+
+
 def candidate(user, text):
     header, chat = user.split('Conversation:\n', 1)
-    if re.search(r'[\[\]{}<>]|\b(?:https?://|www\.)|\n', text):
+    if re.search(r'[\[\]{}<>]|\b(?:https?://|www\.)|@|\n|\d{6}', text):
         return False
-    return '\nMy intent: ' in header or plausible(chat, text)
+    guidance = re.search(r'(?m)^My intent: (.+)$', header)
+    intent = guidance[1] if guidance else ''
+    mine = '\n'.join([intent]+re.findall(r'(?m)^You: (.+)$', chat))
+    if ACCEPT.search(text):
+        if re.search(r"\b(decline|can['’]t|unavailable|not free|say no|suggest|ask about)\b",intent,re.I):
+            return False
+        if not ACCEPT.search(mine) and not re.search(r'^(?:(?:say|reply) )?(yes|accept|confirm|agree)\b',intent,re.I):
+            return False
+    for action in ACTION.findall(text):
+        if not re.search(r'\b'+action+r'\b',mine,re.I):
+            return False
+    return bool(guidance) or plausible(chat,text)
 
 
 def screen(r):
@@ -32,7 +49,7 @@ def screen(r):
     payload=dict(model='replylocal-teacher',messages=[{'role':'system','content':RULES},{'role':'user','content':msg}],
                  temperature=0,max_tokens=12,grammar='root ::= '+' '.join(['[01]']*n),
                  chat_template_kwargs={'enable_thinking':False,'reasoning_effort':'off'})
-    bits=request('/v1/chat/completions',payload)['choices'][0]['message']['content'].strip()
+    bits=(request('/v1/chat/completions',payload)['choices'][0]['message'].get('content') or '').strip()
     if not re.fullmatch('[01]{'+str(n)+'}',bits):raise ValueError('Teacher did not return validity bits')
     keep=[s for b,s in zip(bits,choices) if b=='1']
     if not keep:return

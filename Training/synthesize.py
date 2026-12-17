@@ -101,7 +101,7 @@ def generate(index):
     answer = request('/v1/chat/completions', body)['choices'][0]
     if answer['finish_reason'] != 'stop':
         return None
-    return prompt_row(p, answer['message']['content'])
+    return prompt_row(p, answer['message'].get('content') or '')
 
 
 def process(index):

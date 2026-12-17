@@ -48,3 +48,24 @@ class ScaleTests(unittest.TestCase):
                 self.assertEqual(before,Path('screened.jsonl').read_bytes())
             finally:
                 os.chdir(cwd)
+
+    def test_teacher_handoff_recounts_drafts_and_respects_intent(self):
+        def response(text):
+            return {'choices':[{'finish_reason':'stop','message':{'content':text}}]}
+        p = dict(plan(10), speakers=['Them'], intent=True, count=3)
+        with patch.object(synthesize,'plan',return_value=p), \
+             patch('synthesize.request',return_value=response('Them: Tuesday?\nIntent: Suggest Thursday.')), \
+             patch('teacher.request',return_value=response('I’m free Thursday.\n###\nHow about Thursday?\n###\nCould we do Thursday instead?')), \
+             patch('review.request',return_value=response('11')) as review:
+            accepted = synthesize.process(10)
+        self.assertIsNotNone(accepted)
+        self.assertIn('Drafts: 2\n',accepted['user'])
+        self.assertEqual(accepted['answer'],'How about Thursday?\n###\nCould we do Thursday instead?')
+        self.assertEqual(review.call_args.args[1]['grammar'],'root ::= [01] [01]')
+
+    def test_unrelated_direction_cannot_authorize_claims(self):
+        user = 'Tone: casual\nDrafts: 2\nMy intent: Ask about Thursday.\nConversation:\nThem: Tuesday?'
+        self.assertFalse(candidate(user,'Thursday works for me.'))
+        self.assertFalse(candidate(user,'I already paid.'))
+        self.assertTrue(candidate(user,'Could we try Thursday?'))
+        self.assertTrue(candidate(user.replace('Ask about Thursday.', 'I paid yesterday.'),'I already paid.'))
