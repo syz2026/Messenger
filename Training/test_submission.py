@@ -11,6 +11,12 @@ class SubmissionTests(unittest.TestCase):
         script = Path(__file__).resolve().with_name('submit.sh')
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
+            # The nested submission runs discovery in its scratch directory.
+            # Python 3.12+ returns exit code 5 when it discovers zero tests.
+            (d/'test_ready.py').write_text(
+                'import unittest\nfrom pathlib import Path\n'
+                'class Ready(unittest.TestCase):\n'
+                '    def test_review(self): self.assertTrue(Path("review.done").is_file())\n')
             for folder in ['engine', 'trainenv/bin', 'ggufenv', 'llama-src', 'logs']:
                 (d/folder).mkdir(parents=True)
             for name in ['logs/sha','screened.jsonl','teacher.done','review.done','synth.job']:
