@@ -1,15 +1,14 @@
 """Response-only sequence distillation on a single L40S. No test set or benchmark touched."""
-import hashlib, json, os, random, shutil, re
+import hashlib, json, os, random, shutil
 from pathlib import Path
 
 import torch
 from safetensors.torch import load_file, save_file
 from transformers import AutoTokenizer, Qwen3_5TextConfig, Qwen3_5ForCausalLM
 from peft import LoraConfig, get_peft_model, PeftModel
-from convergence import split, group_key
+from prompting import PROMPT_VERSION, prepare
 from fit import fit
-from corpus import SYSTEM, clean
-from anchors import supplements, intent_examples
+from corpus import SYSTEM
 
 BASE=Path('models/student')
 SEED=4457
@@ -21,30 +20,8 @@ assert preflight or torch.cuda.is_available()
 torch.backends.cuda.matmul.allow_tf32=True
 cfg=json.loads((BASE/'config.json').read_text())
 tok=AutoTokenizer.from_pretrained(BASE,local_files_only=True)
-stop=tok.convert_tokens_to_ids('<|im_end|>')
-assert stop==tok.eos_token_id
-
-def tokens(row):
-    n=int(re.search(r'(?m)^Drafts: ([1234])$',row['user']).group(1))
-    assert clean(row['answer'],n)==row['answer']
-    prompt=tok.apply_chat_template([{'role':'system','content':SYSTEM},{'role':'user','content':row['user']}],tokenize=False,add_generation_prompt=True,enable_thinking=False)
-    assert prompt=='<|im_start|>system\n'+SYSTEM+'<|im_end|>\n<|im_start|>user\n'+row['user']+'<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n', repr(prompt)
-    prefix=tok.encode(prompt,add_special_tokens=False)
-    target=tok.encode(row['answer'],add_special_tokens=False)+[stop]
-    return prefix+target, len(prefix)
-anchors=list(supplements())+list(intent_examples())
-if preflight:
-    rows,held_out=anchors,[]
-else:
-    rows=[json.loads(line) for line in Path('screened.jsonl').read_text().splitlines()]
-    assert len(rows)==int(Path('review.done').read_text()) and len(rows)>=350
-    rows,held_out=split(rows+anchors)
-    if len(held_out)<50:
-        raise ValueError('Not enough unseen validation conversations')
-    assert not set(map(group_key,rows)).intersection(map(group_key,held_out))
-data=[tokens(r) for r in rows]
-validation=[tokens(r) for r in held_out]
-print('Tokenized',len(data),'for training and',len(validation),'for validation',flush=True)
+data, validation, anchors = prepare(tok, anchors_only=preflight)
+stop = tok.eos_token_id
 # Load only the text backbone. Strictly account for every text parameter, including tied output.
 raw=load_file(next(BASE.glob('model*.safetensors')))
 state={'model.'+k.removeprefix('model.language_model.'):v for k,v in raw.items() if k.startswith('model.language_model.')}
@@ -76,7 +53,7 @@ if preflight:
     print('Preflight finished: checkpoint, LoRA targets and template compatible')
     raise SystemExit(0)
 digest=hashlib.sha256(Path('screened.jsonl').read_bytes()).hexdigest()
-identity=hashlib.sha256(json.dumps([digest,initial_digest,anchors,SYSTEM],sort_keys=True).encode()).hexdigest()
+identity=hashlib.sha256(json.dumps([digest,initial_digest,anchors,SYSTEM,PROMPT_VERSION],sort_keys=True).encode()).hexdigest()
 report=fit(model,data,validation,tok.pad_token_id if tok.pad_token_id is not None else stop,
            seed=SEED,identity=identity,lr=6e-5 if initial_digest else 1.5e-4)
 print('Stopping:',report['stop_reason'],'restoring step',report['best_step'],flush=True)
@@ -101,6 +78,6 @@ meta=dict(
     seed=SEED, examples=len(data), teacher_examples=len(data)-len(anchors), anchors=len(anchors),
     validation_examples=len(validation), split='normalized-last-turn-sha256-mod10-v1',
     lora_rank=16,lora_alpha=32,initial_adapter_sha256=initial_digest,
-    training_sha256=digest,system=SYSTEM,**report)
+    training_sha256=digest,prompt_version=PROMPT_VERSION,system=SYSTEM,**report)
 Path('trained.json').write_text(json.dumps(meta,indent=2))
 print('Saved merged text checkpoint',flush=True)

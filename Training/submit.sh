@@ -10,7 +10,7 @@ if [[ -s release/SHA256SUMS ]]; then
     echo 'This run already has an export. Use a new directory for a new run.' >&2
     exit 1
 fi
-for record in setup.job synth.job train.job export.job; do
+for record in setup.job synth.job preflight.job train.job export.job; do
     if [[ -s "$record" ]]; then
         id=$(cat "$record")
         active=$(squeue -h -u "$USER" -o '%i')
@@ -26,14 +26,14 @@ if [[ -f scenarios.count && "$(cat scenarios.count)" != "$SCENARIOS" ]]; then
     exit 1
 fi
 echo "$SCENARIOS" > scenarios.count
-dependency=()
+options=(--parsable)
 submit() {
     local stage="$1" record="$2" job
-    job=$(sbatch --parsable "${dependency[@]}" "$stage.sbatch")
+    job=$(sbatch "${options[@]}" "$stage.sbatch")
     job="${job%%;*}"
     echo "$job" > "$record.job"
     echo "$stage $job"
-    dependency=(--dependency="afterok:$job" --kill-on-invalid-dep=yes)
+    options=(--parsable --dependency="afterok:$job" --kill-on-invalid-dep=yes)
 }
 if [[ ! -x engine/llama-server || ! -x trainenv/bin/python || ! -s logs/sha || ! -d ggufenv || ! -d llama-src ]]; then
     submit setup setup
@@ -41,5 +41,8 @@ fi
 if [[ ! -s teacher.done || ! -s review.done || ! -s screened.jsonl ]]; then
     submit synthesize synth
 fi
-if [[ ! -s trained.json ]]; then submit train train; fi
+if [[ ! -s trained.json ]]; then
+    submit preflight preflight
+    submit train train
+fi
 submit export export

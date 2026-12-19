@@ -4,7 +4,7 @@ The Mac app runs a text-only [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-
 
 ## Submit on FarmShare
 
-Copy the contents of `Training/` into a new private scratch directory. Use Python 3.12 and Slurm. The setup and export jobs use the normal partition. Each model job requests a single GPU with enough memory for the quantized teacher, such as an L40S. All model work runs on compute nodes.
+Copy the contents of `Training/` into a new private scratch directory. Use Python 3.12 and Slurm. The setup, preflight and export jobs use the normal partition. Each model job requests a single GPU with enough memory for the quantized teacher, such as an L40S. All model work runs on compute nodes.
 
 ```sh
 umask 077
@@ -16,9 +16,10 @@ For a shorter development run, use `SCENARIOS=2048 bash submit.sh`. Hold the cou
 
 1. **Setup** downloads the revisions and verifies the weight hashes in `setup.sbatch`. The teacher server binds to a private Unix socket. The runtime is [llama.cpp b13391](https://github.com/ggml-org/llama.cpp/releases/tag/b13391).
 2. **Generation and review** create conversations, tone controls, and optional private directions. The teacher proposes alternatives and screens each for missing context, invented claims, unwanted commitments, and inconsistent language. Local filters reject malformed replies. Each completed shard is written atomically. A reviewer can still miss mistakes.
-3. **Training** uses a rank-16 LoRA adapter with alpha 32, BF16 and AdamW. Batches contain at most 16 examples and 1,024 scored tokens. The validation split holds out roughly 10% of new incoming messages by normalized text, keeping variants together. Handwritten anchors and all prior training messages stay on the training side. The validation split guides checkpoint selection, so reserve a separate test set for any later quality claim.
-4. **Selection** uses mean negative log likelihood per held-out response token. The starting checkpoint is eligible. Validation runs about every 500 steps and at epoch boundaries. Five checks without a cumulative improvement greater than 0.002 stop the run. The optimizer reduces the learning rate after repeated stalls. The safety cap is 20 epochs. The report distinguishes `plateau` from `epoch_limit`. In both cases the lowest observed loss wins.
-5. **Export** merges the selected adapter into the student and writes the signed-app inputs under `release/`. Its Q8_0 GGUF omits the unused vision and multi-token prediction heads. The training report includes the validation history and selected step.
+3. **Preflight** tokenizes every reviewed row and anchor on a CPU node. It normalizes whitespace within each line in memory, checks the exact Qwen template, verifies the training and validation splits, and checks batch limits. The source records and hashes stay intact. Run `trainenv/bin/python prompting.py` on a compute node to repeat this check.
+4. **Training** uses a rank-16 LoRA adapter with alpha 32, BF16 and AdamW. Batches contain at most 16 examples and 1,024 scored tokens. The validation split holds out roughly 10% of new incoming messages by normalized text, keeping variants together. Handwritten anchors and all prior training messages stay on the training side. The validation split guides checkpoint selection, so reserve a separate test set for any later quality claim.
+5. **Selection** uses mean negative log likelihood per held-out response token. The starting checkpoint is eligible. Validation runs about every 500 steps and at epoch boundaries. Five checks without a cumulative improvement greater than 0.002 stop the run. The optimizer reduces the learning rate after repeated stalls. The safety cap is 20 epochs. The report distinguishes `plateau` from `epoch_limit`. In both cases the lowest observed loss wins.
+6. **Export** merges the selected adapter into the student and writes the signed-app inputs under `release/`. Its Q8_0 GGUF omits the unused vision and multi-token prediction heads. The training report includes the validation history and selected step.
 
 For continued training, place a compatible prior rank-16 adapter in `initial-adapter/` and its previous reviewed examples in `seed.jsonl` before submission. The intended starting adapter here uses the earlier two-epoch export trained on 993 reviewed replies plus 184 curated examples. A fresh run can start directly from the pinned student using the same 184 anchors. Keep all data and checkpoints outside Git.
 

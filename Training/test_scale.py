@@ -69,3 +69,11 @@ class ScaleTests(unittest.TestCase):
         self.assertFalse(candidate(user,'I already paid.'))
         self.assertTrue(candidate(user,'Could we try Thursday?'))
         self.assertTrue(candidate(user.replace('Ask about Thursday.', 'I paid yesterday.'),'I already paid.'))
+
+    def test_moving_intent_does_not_expose_trailing_whitespace(self):
+        p = dict(plan(11), speakers=['Them','Them'], intent=True)
+        clean = 'Them: 영화 볼래?\nThem: 내일 알려줘.\nIntent: Suggest Sunday.'
+        expected = prompt_row(p,clean)
+        for space in (' ', '\t', '\xa0', '   '):
+            text = clean.replace('?\n','?  \n').replace('.\n','.'+space+'\n')
+            self.assertEqual(prompt_row(p,text),expected)

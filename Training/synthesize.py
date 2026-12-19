@@ -14,6 +14,7 @@ import re
 import time
 
 from corpus import TONES, MODS, clean
+from prompting import normalize_user
 from teacher import request, distill
 from review import screen
 
@@ -64,7 +65,7 @@ def labels(p):
 
 
 def prompt_row(p, content):
-    lines = content.strip().splitlines()
+    lines = normalize_user(content).splitlines()
     if len(lines) != len(labels(p)):
         return None
     for line, role in zip(lines, labels(p)):
